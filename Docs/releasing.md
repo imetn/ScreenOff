@@ -60,6 +60,12 @@ verified first, then the archive's Sparkle EdDSA signature.
    with `SCREENOFF_MIRROR_HOST`. Host keys must already be trusted. No SSH or signing key is shipped
    in the app or uploaded with release assets.
 
+If Xcode's stored account stops working (`exportArchive No Accounts`), set `SCREENOFF_ASC_KEY_PATH`,
+`SCREENOFF_ASC_KEY_ID` and `SCREENOFF_ASC_ISSUER_ID` to a team App Store Connect API key; the release
+script then authenticates the export, the notarization lookup and DMG notarization with it instead of
+the `ScreenOff-Notary` keychain profile. Keep the key outside the
+repository.
+
 Never publish updates with a personal team, `Apple Development`, `Apple Distribution`, or ad-hoc
 signed packages.
 

@@ -42,7 +42,21 @@ if ! security find-identity -v -p codesigning | grep -Fq "\"$SIGNING_IDENTITY\""
     exit 1
 fi
 
-if ! /usr/bin/xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+# Xcode 账号或公证钥匙串配置不可用时，可改用 App Store Connect API Key 认证导出与公证。
+AUTH_ARGS=()
+NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+if [[ -n "${SCREENOFF_ASC_KEY_PATH:-}" ]]; then
+    : "${SCREENOFF_ASC_KEY_ID:?需同时设置 SCREENOFF_ASC_KEY_ID}"
+    : "${SCREENOFF_ASC_ISSUER_ID:?需同时设置 SCREENOFF_ASC_ISSUER_ID}"
+    AUTH_ARGS=(
+        -authenticationKeyPath "$SCREENOFF_ASC_KEY_PATH"
+        -authenticationKeyID "$SCREENOFF_ASC_KEY_ID"
+        -authenticationKeyIssuerID "$SCREENOFF_ASC_ISSUER_ID"
+    )
+    NOTARY_ARGS=(--key "$SCREENOFF_ASC_KEY_PATH" --key-id "$SCREENOFF_ASC_KEY_ID" --issuer "$SCREENOFF_ASC_ISSUER_ID")
+fi
+
+if ! /usr/bin/xcrun notarytool history "${NOTARY_ARGS[@]}" >/dev/null 2>&1; then
     echo "未找到可用的公证钥匙串配置：$NOTARY_PROFILE" >&2
     echo "请先使用 notarytool store-credentials 写入公司公证凭据。" >&2
     exit 1
@@ -126,7 +140,8 @@ echo "正在使用公司 Developer ID 上传 Apple 公证…"
     -archivePath "$ARCHIVE_PATH" \
     -exportPath "$RELEASE_DIR/upload" \
     -exportOptionsPlist "$UPLOAD_OPTIONS" \
-    -allowProvisioningUpdates
+    -allowProvisioningUpdates \
+    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
 
 echo "等待 Apple 完成公证…"
 for attempt in {1..40}; do
@@ -134,7 +149,8 @@ for attempt in {1..40}; do
     if /usr/bin/xcrun xcodebuild \
         -exportNotarizedApp \
         -archivePath "$ARCHIVE_PATH" \
-        -exportPath "$NOTARIZED_EXPORT" >/dev/null 2>&1; then
+        -exportPath "$NOTARIZED_EXPORT" \
+        ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"} >/dev/null 2>&1; then
         break
     fi
     if [[ "$attempt" -eq 40 ]]; then
@@ -205,7 +221,7 @@ codesign --verify --verbose=2 "$DISK_IMAGE"
 echo "正在公证并装订 DMG…"
 /usr/bin/xcrun notarytool submit \
     "$DISK_IMAGE" \
-    --keychain-profile "$NOTARY_PROFILE" \
+    "${NOTARY_ARGS[@]}" \
     --wait
 /usr/bin/xcrun stapler staple "$DISK_IMAGE"
 /usr/bin/xcrun stapler validate "$DISK_IMAGE"
