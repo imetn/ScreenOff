@@ -49,7 +49,7 @@ final class ScreenOffPreferences {
         didSet { defaults.set(autoKeyboardBacklightOff, forKey: Key.autoKeyboardBacklightOff) }
     }
 
-    /// 关闭输入时是否显示解锁提示。默认显示：不显示就只能靠记忆找回 Fn + Delete。
+    /// 关闭输入时是否显示解锁提示。默认显示：不显示就只能靠记忆找回解锁手势。
     var showsInputLockOverlay: Bool {
         didSet { defaults.set(showsInputLockOverlay, forKey: Key.showsInputLockOverlay) }
     }

@@ -60,24 +60,23 @@ struct InputLockOverlayView: View {
         .accessibilityLabel("\(title)。\(hint)")
     }
 
+    /// 按实体键盘的样子画：左 Shift 符号在左，右 Shift 符号在右。
     private var keyCombination: some View {
         HStack(spacing: 8) {
-            keyCap("fn")
+            keyCap(symbolLeading: true)
             Text("+")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            keyCap("delete", trailingSymbol: "delete.left")
+            keyCap(symbolLeading: false)
         }
     }
 
-    private func keyCap(_ label: String, trailingSymbol: String? = nil) -> some View {
+    private func keyCap(symbolLeading: Bool) -> some View {
         HStack(spacing: 5) {
-            Text(label)
+            if symbolLeading { shiftSymbol }
+            Text(verbatim: "shift")
                 .font(.system(size: 12, weight: .medium))
-            if let trailingSymbol {
-                Image(systemName: trailingSymbol)
-                    .font(.system(size: 11))
-            }
+            if !symbolLeading { shiftSymbol }
         }
         .foregroundStyle(isArmed ? Color.white : Color.primary.opacity(0.8))
         .padding(.horizontal, 11)
@@ -90,6 +89,10 @@ struct InputLockOverlayView: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(Color.primary.opacity(isArmed ? 0 : 0.12), lineWidth: 0.5)
         )
+    }
+
+    private var shiftSymbol: some View {
+        Image(systemName: "shift").font(.system(size: 11))
     }
 
     private var progressTrack: some View {
@@ -133,7 +136,7 @@ struct InputLockOverlayView: View {
 
     private var hint: String {
         switch stage {
-        case .locked: String(localized: "按住 Fn + Delete 1 秒解锁")
+        case .locked: String(localized: "同时按住左右两个 Shift 1 秒解锁")
         case .holding(let value):
             heldSeconds(value)
         case .readyToRelease, .restored: String(localized: "已按住 1 秒")
@@ -142,23 +145,54 @@ struct InputLockOverlayView: View {
 }
 
 /// 承载浮层的无边框面板：不抢焦点、不吃事件、跨空间常驻。
+///
+/// 锁定期间远程端还在用同一块屏幕，浮层不能一直挡在中间：
+/// 只在锁定那一刻与本机有人碰键盘、触控板时出现，停手几秒后收起，按住解锁手势期间不收。
 @MainActor
 final class InputLockOverlayController {
+    private static let visibleDuration: Duration = .seconds(3)
+
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
+    private var hideAt: ContinuousClock.Instant?
+    private let clock = ContinuousClock()
 
-    func present(service: InputLockService) {
-        dismissTask?.cancel()
-        dismissTask = nil
-        if panel == nil { panel = makePanel(service: service) }
-        guard let panel else { return }
-        reposition(panel)
-        panel.orderFrontRegardless()
+    /// 鼠标移动时每帧都会调用，已显示时只顺延收起时间。
+    func show(service: InputLockService) {
+        // 「已恢复」提示还没收起就重新锁定：换回自动收起的计时。
+        if hideAt == nil {
+            dismissTask?.cancel()
+            dismissTask = nil
+        }
+        hideAt = clock.now.advanced(by: Self.visibleDuration)
+        if panel == nil {
+            let panel = makePanel(service: service)
+            reposition(panel)
+            panel.orderFrontRegardless()
+            self.panel = panel
+        }
+        guard dismissTask == nil else { return }
+        dismissTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let hideAt = self.hideAt else { return }
+                let remaining = clock.now.duration(to: hideAt)
+                if remaining > .zero {
+                    try? await Task.sleep(for: remaining)
+                } else if service.stage == .locked {
+                    dismissNow()
+                    return
+                } else {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            }
+        }
     }
 
-    /// 解锁后留出「输入已恢复」的提示时间，再收起面板。
+    /// 解锁后留出「输入已恢复」的提示时间，再收起面板；面板本来没显示就什么也不做。
     func dismissAfterHint() {
+        guard panel != nil else { return }
         dismissTask?.cancel()
+        hideAt = nil
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(1250))
             guard !Task.isCancelled else { return }
@@ -169,6 +203,7 @@ final class InputLockOverlayController {
     func dismissNow() {
         dismissTask?.cancel()
         dismissTask = nil
+        hideAt = nil
         panel?.orderOut(nil)
         panel = nil
     }

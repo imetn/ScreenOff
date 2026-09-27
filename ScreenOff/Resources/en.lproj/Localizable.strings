@@ -45,7 +45,7 @@
 "远程模式 Dock 大小" = "Dock size in Remote Mode";
 "%@快捷键" = "%@ Shortcut";
 "写入系统级睡眠设置，让 Mac 合上盖子也不睡眠。需要一次性批准后台守护进程；拔掉电源、退出 App 或 App 异常结束时都会自动恢复。" = "Writes the system sleep setting so the Mac keeps running with the lid closed. Requires a one-time approval of the background daemon; it reverts when the power is unplugged, when the app quits, and even if the app ends unexpectedly.";
-"关闭输入后屏幕会一并熄灭；提示写明按住 Fn + Delete 一秒解锁。关掉提示后解锁方式不变。" = "Locking input also turns the display off. The hint spells out that holding Fn + Delete for one second unlocks; turning the hint off does not change the gesture.";
+"本机有人碰键盘或触控板时，屏幕中央会出现几秒解锁提示：同时按住左右两个 Shift 一秒。关掉提示后解锁方式不变。" = "When someone touches the local keyboard or trackpad, an unlock hint appears for a few seconds: hold both Shift keys for one second. Turning the hint off does not change the gesture.";
 "随更新检查发送 macOS 版本、机型、CPU、内存与系统语言，用于了解版本分布。不含任何账号、输入、屏幕或远程会话信息，也不生成设备标识。" = "Sends macOS version, Mac model, CPU, memory and system language along with the update check, to see which versions are still in use. It contains no account, input, screen or remote-session data, and creates no device identifier.";
 "语言" = "Language";
 "重新启动后生效" = "Takes effect after restart";
@@ -118,7 +118,7 @@
 "松开按键即可解锁" = "Release to unlock";
 "输入已恢复" = "Input Restored";
 "键盘与触控板可正常使用" = "The keyboard and trackpad work normally again";
-"按住 Fn + Delete 1 秒解锁" = "Hold Fn + Delete for one second to unlock";
+"同时按住左右两个 Shift 1 秒解锁" = "Hold both Shift keys for one second to unlock";
 "恢复输入" = "Unlock Input";
 "切换中" = "Switching";
 "重试恢复" = "Retry Restore";

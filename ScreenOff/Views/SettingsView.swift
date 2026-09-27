@@ -128,7 +128,7 @@ struct SettingsView: View {
                     get: { preferences.showsInputLockOverlay },
                     set: { controller.setShowsInputLockOverlay($0) }
                 ))
-                .help("关闭输入后屏幕会一并熄灭；提示写明按住 Fn + Delete 一秒解锁。关掉提示后解锁方式不变。")
+                .help("本机有人碰键盘或触控板时，屏幕中央会出现几秒解锁提示：同时按住左右两个 Shift 一秒。关掉提示后解锁方式不变。")
             }
 
             Section {

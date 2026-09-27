@@ -11,7 +11,7 @@
 | Remote Dock settings | Dynamically resolved CoreDock SPI in HIServices | Private API; direct distribution | Capture first, verify readback, roll back failures | Visibility, size and restoration verified on hardware |
 | Remote Stage Manager | `com.apple.WindowManager` / `GloballyEnabled` through CFPreferences | Undocumented preference; separate display Spaces required | Probe availability/type/managed policy, restore key absence, verify readback | Both switch states and restoration verified in System Settings on the test host |
 | Detect physical input | `IOHIDManager` subscription to the built-in keyboard and trackpad | Needs Input Monitoring; requested when auto screen off is first enabled, reconnects automatically once granted | Degrade to the `CGEventSource` reading, state the unreliability in the UI, and offer a System Settings shortcut | Subscription verified; permission flow awaits a signed build |
-| Input lock | `CGEventTap` on `cghidEventTap` that swallows keyboard, trackpad and mouse events; locking also enters the dim session so the screen goes dark | Needs Accessibility; prompted on first use | Refuse to lock and state the reason when permission is missing; re-enable the tap whenever the system disables it; the tap dies with the process | Lock, screen dimming, Fn + Delete unlock and brightness restoration verified on the test MacBook (2026-09-19) |
+| Input lock | `CGEventTap` on `cghidEventTap` that swallows hardware keyboard, trackpad and mouse events and passes events injected by other processes (remote control) untouched; display brightness is left alone | Needs Accessibility; prompted on first use | Refuse to lock and state the reason when permission is missing; re-enable the tap whenever the system disables it; the tap dies with the process and no lock state is ever persisted | UU Remote events verified to carry the injecting process ID (2026-09-27). Local blocking, remote passthrough while locked and the both-Shift unlock gesture remain outstanding on hardware |
 | Built-in display brightness | Dynamically resolved `DisplayServices` | Private API, direct distribution | Disable dimming; keep-awake unaffected | Verified on hardware |
 | Keyboard backlight | Dynamically resolved `CoreBrightness` `KeyboardBrightnessClient` | Private API, direct distribution | Disable only this feature; display control unaffected | Verified on hardware |
 | Launch at login | `SMAppService.mainApp` | Public API, user approval | Stay off and show the reason | Awaits a signed build |
@@ -39,6 +39,29 @@ physically operating the machine.
 Subscribing to HID devices through `IOHIDManager` is unaffected: the same injected events triggered
 zero callbacks. Physical input detection must therefore go through `IOHIDManager`; the event source
 serves only as the fallback when permission is missing.
+
+### Remote injection is identifiable per event by its source process
+
+Although the idle-time reading above cannot separate injected from physical input, each individual
+event can. `CGEventField.eventSourceUnixProcessID` holds the process ID of whoever posted the event and
+is zero for events from the HID system. A listen-only tap on the test MacBook (2026-09-27) saw every
+mouse move, click and key event of a live UU Remote session carrying the ID of
+`UURemote.app/Contents/Helpers/UURemoteServer`, which imports `CGEventPost`. The source state ID is no
+substitute: UU's mouse events carried `hidSystemState` (1), the same value as hardware. The input lock
+therefore swallows only events whose source process ID is zero. Remote tools that drive a virtual HID
+device instead of posting events would look like hardware and stay blocked; UU Remote ships no driver
+or system extension.
+
+### Fn + Delete never reached the unlock handler
+
+The built-in keyboard's `FnKeyboardUsageMap` (readable through `hidutil property --get
+FnKeyboardUsageMap`) rewrites Delete (`0x0007002a`) to Forward Delete (`0x0007004c`) while Fn is held,
+inside the HID event system and before any event tap. The original unlock check waited for keycode 51
+with the Fn flag, but a physical Fn + Delete always arrives as keycode 117, so the gesture could only
+be satisfied by synthetic events — which is how it was first verified. It is independent of the
+"Press 🌐 key to" setting. Fn, Control, Option, Command and Caps Lock can all be remapped or disabled
+under Keyboard → Modifier Keys; Shift cannot. The unlock gesture is now both Shift keys held together,
+detected through the device-dependent left/right Shift bits of `flagsChanged` events.
 
 ### System sleep, display sleep and backlight dimming
 
@@ -127,6 +150,11 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   confirm `SleepDisabled` turns 1, close the lid and confirm the Mac stays reachable, then confirm it reverts
   on unplug, on quit, and after force-quitting the app.
 - Validate Stage Manager visual transitions on supported macOS versions; its setting is undocumented.
+- Input lock on hardware: with UU Remote connected and input locked, remote pointer and keyboard input
+  must keep working while the local keyboard, trackpad clicks, scrolling and pointer movement are
+  swallowed; holding both Shift keys for one second must unlock. Also check whether local multi-finger
+  trackpad gestures (Mission Control, Spaces, pinch) still get through: gesture events are not in the
+  tap mask yet.
 - Complete an end-to-end UU Remote session followed by real local keyboard and trackpad input:
   remote operation must not light the local display or interrupt automatic screen-off.
 - On the signed canonical app, verify launch at login and the complete Input Monitoring flow:
@@ -154,13 +182,21 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   build's executable — and would keep answering the new app over the previous build's XPC signature.
   Exiting means the next connection is served by whatever is in the bundle now.
 - The input lock must never outlive the process: it exists only as a live event tap, is released on
-  quit, and is re-enabled immediately whenever the system disables it.
-- While input is locked, the unlock gesture stays on screen by default. The hint can be switched off in
-  Settings, but the gesture itself never changes.
-- Locking input dims the display through the same snapshot-first dim session, so unlocking restores the
-  original brightness and clears the snapshot.
-- The event tap swallows events without reading their content, and leaves system-defined events alone
-  so hardware brightness and volume keys keep working while locked.
+  quit, and is re-enabled immediately whenever the system disables it. Nothing about it is persisted,
+  so every launch — including after a forced restart or with launch at login — starts unlocked. A hung
+  main thread lets the system time the tap out, which also passes input through.
+- Only hardware events are swallowed. Events injected by another process pass untouched, so a remote
+  session keeps working and can always unlock from the menu bar.
+- The unlock gesture must not depend on any key System Settings can remap: both Shift keys held for one
+  second. The hint appears when locking and whenever local input is blocked, then hides after a few
+  seconds so it does not cover the screen a remote session is using. It can be switched off in Settings,
+  but the gesture itself never changes.
+- Locking input never changes display brightness; the display stays under the user's control. Unlocking
+  by the local gesture ends an active dim session, because someone is at the Mac; unlocking from the
+  menu leaves brightness as it is.
+- The event tap reads only each event's source process ID and, on modifier changes, whether both Shift
+  keys are down. It stores no content, and leaves system-defined events alone so hardware brightness and
+  volume keys keep working while locked.
 
 ## Distribution Conclusion
 

@@ -4,13 +4,18 @@ import ApplicationServices
 import Observation
 import os
 
-/// 关闭输入：用 CGEventTap 吞掉本机键盘、触控板与鼠标事件，只保留 Fn + Delete 长按解锁。
+/// 关闭输入：用 CGEventTap 吞掉本机键盘、触控板与鼠标事件，远程注入的事件照常放行，
+/// 同时按住左右两个 Shift 一秒解锁。
 ///
 /// 安全约束（每一条都是防锁死的必要条件）：
 /// 1. 拦截只在本进程存活期间有效。崩溃、被强杀或正常退出时系统立刻回收 tap，输入自动恢复；
+///    锁定状态从不落盘，任何一次启动都从未锁定开始；
 /// 2. 系统因回调超时禁用 tap 时立即重新启用，不让「显示已锁定」与「其实没拦住」脱节；
-/// 3. 解锁组合键本身不下发给前台应用，避免解锁时误删内容；
-/// 4. 不拦截 systemDefined 事件，亮度、音量等硬件键在锁定期间仍然可用。
+/// 3. 只吞硬件事件。远程控制软件用 `CGEventPost` 注入的事件带着发送进程的 pid，硬件事件为 0，
+///    前者原样放行，远程端因此始终能操作，也始终能在菜单里恢复输入；
+/// 4. 解锁手势只用 Shift。系统设置能改 Fn、Control、Option、Command 与大写锁定，改不了 Shift；
+///    旧的 Fn + Delete 还会被键盘驱动翻译成「向前删除」，在实体键盘上从未生效过；
+/// 5. 不拦截 systemDefined 事件，亮度、音量等硬件键在锁定期间仍然可用。
 @MainActor
 @Observable
 final class InputLockService {
@@ -22,10 +27,20 @@ final class InputLockService {
         case restored
     }
 
+    /// 锁定期间发生的事，控制器据此同步浮层与屏幕。解锁手势发生在事件回调内部，外部只能由此得知。
+    enum Event {
+        case locked
+        /// `byLocalGesture` 为真表示有人在电脑前用手势解锁。
+        case unlocked(byLocalGesture: Bool)
+        /// 本机键盘或触控板有输入被吞掉。鼠标移动时会高频触发，接收方必须足够轻。
+        case localInputBlocked
+    }
+
     /// 需要按住的时长，和浮层提示文案保持一致。
     static let holdDuration: TimeInterval = 1.0
-    /// Delete（退格）键的虚拟键码。
-    private static let deleteKeyCode: Int64 = 51
+    /// IOLLEvent.h 的 NX_DEVICELSHIFTKEYMASK / NX_DEVICERSHIFTKEYMASK：左右 Shift 各自的设备位。
+    private static let leftShiftMask: UInt64 = 0x02
+    private static let rightShiftMask: UInt64 = 0x04
     private static let progressInterval: TimeInterval = 0.04
 
     private(set) var isLocked = false
@@ -33,8 +48,7 @@ final class InputLockService {
     /// 最近一次锁定失败的原因，nil 表示没有未处理的失败。
     private(set) var lastError: String?
 
-    /// 锁定状态变化时回调，供浮层与菜单同步。解锁手势发生在事件回调内部，外部只能由此得知。
-    @ObservationIgnored var onLockChanged: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored var onEvent: (@MainActor (Event) -> Void)?
 
     @ObservationIgnored private var tap: CFMachPort?
     @ObservationIgnored private var runLoopSource: CFRunLoopSource?
@@ -42,6 +56,10 @@ final class InputLockService {
     @ObservationIgnored private var holdTask: Task<Void, Never>?
     @ObservationIgnored private var restoredTask: Task<Void, Never>?
     @ObservationIgnored private let clock = ContinuousClock()
+    /// 本次锁定的计数，只在解锁时写一行日志，用于实机核对哪些事件被拦、哪些被放行。
+    @ObservationIgnored private var blockedCount = 0
+    @ObservationIgnored private var passedCount = 0
+    @ObservationIgnored private var passedSources: Set<Int64> = []
     @ObservationIgnored private let log = Logger(subsystem: AppLog.subsystem, category: "input-lock")
 
     /// 是否已取得辅助功能授权。界面读这份缓存，否则 SwiftUI 无从得知授权在系统设置里发生了变化。
@@ -119,13 +137,20 @@ final class InputLockService {
         isLocked = true
         stage = .locked
         lastError = nil
+        blockedCount = 0
+        passedCount = 0
+        passedSources = []
         log.notice("输入已锁定")
-        onLockChanged?(true)
+        onEvent?(.locked)
         return true
     }
 
     /// 解除锁定。`showRestoredHint` 为假时用于退出流程，不再留提示。
     func unlock(showRestoredHint: Bool = true) {
+        release(byLocalGesture: false, showRestoredHint: showRestoredHint)
+    }
+
+    private func release(byLocalGesture: Bool, showRestoredHint: Bool) {
         cancelHold()
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -138,8 +163,9 @@ final class InputLockService {
         runLoopSource = nil
         guard isLocked else { return }
         isLocked = false
-        log.notice("输入已恢复")
-        onLockChanged?(false)
+        let sources = passedSources.sorted().map(String.init).joined(separator: ",")
+        log.notice("输入已恢复 gesture=\(byLocalGesture) 拦截本机事件=\(self.blockedCount) 放行注入事件=\(self.passedCount) 来源pid=[\(sources, privacy: .public)]")
+        onEvent?(.unlocked(byLocalGesture: byLocalGesture))
         guard showRestoredHint else {
             stage = .locked
             return
@@ -164,26 +190,28 @@ final class InputLockService {
         }
         guard isLocked else { return Unmanaged.passUnretained(event) }
 
-        let holdingFn = event.flags.contains(.maskSecondaryFn)
-        switch type {
-        case .keyDown:
-            if event.getIntegerValueField(.keyboardEventKeycode) == Self.deleteKeyCode, holdingFn {
-                beginHold()
-            }
-        case .keyUp:
-            if event.getIntegerValueField(.keyboardEventKeycode) == Self.deleteKeyCode {
-                finishHold()
-            }
-        case .flagsChanged:
-            if !holdingFn { finishHold() }
-        default:
-            break
+        let sourcePID = event.getIntegerValueField(.eventSourceUnixProcessID)
+        guard sourcePID == 0 else {
+            passedCount += 1
+            passedSources.insert(sourcePID)
+            return Unmanaged.passUnretained(event)
         }
+
+        blockedCount += 1
+        if type == .flagsChanged {
+            if Self.bothShiftsDown(event.flags) { beginHold() } else { finishHold() }
+        }
+        onEvent?(.localInputBlocked)
         return nil
     }
 
+    private static func bothShiftsDown(_ flags: CGEventFlags) -> Bool {
+        let raw = flags.rawValue
+        return raw & leftShiftMask != 0 && raw & rightShiftMask != 0
+    }
+
     private func beginHold() {
-        guard holdStartedAt == nil else { return }  // 键盘自动重复不重新计时
+        guard holdStartedAt == nil else { return }  // 按住期间其他修饰键变化不重新计时
         let start = clock.now
         holdStartedAt = start
         stage = .holding(progress: 0)
@@ -203,13 +231,13 @@ final class InputLockService {
         }
     }
 
-    /// 松开按键或松开 Fn：按满时长才解锁，否则回到等待状态。
+    /// 松开任一 Shift：按满时长才解锁，否则回到等待状态。
     private func finishHold() {
         guard holdStartedAt != nil else { return }
         let completed = stage == .readyToRelease
         cancelHold()
         if completed {
-            unlock()
+            release(byLocalGesture: true, showRestoredHint: true)
         } else {
             stage = .locked
         }

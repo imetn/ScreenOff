@@ -283,9 +283,7 @@ final class ScreenOffController {
 
     func setShowsInputLockOverlay(_ enabled: Bool) {
         preferences.showsInputLockOverlay = enabled
-        if inputLock.isLocked {
-            if enabled { inputLockOverlay.present(service: inputLock) } else { inputLockOverlay.dismissNow() }
-        }
+        if !enabled { inputLockOverlay.dismissNow() }
     }
 
     func setAutoKeyboardBacklightOff(_ enabled: Bool) {
@@ -305,32 +303,28 @@ final class ScreenOffController {
         }
     }
 
-    /// 关闭输入：锁定本机键鼠，同时熄屏——锁输入的场景里屏幕不该继续亮着。
-    /// 解锁后恢复原亮度，浮层是锁定期间唯一的出口提示。
+    /// 关闭输入：只锁本机键盘与触控板，远程注入的输入照常放行。
+    /// 屏幕亮度不跟着变：远程端看得见、调得动，要不要关屏由用户自己决定。
     func toggleInputLock() {
         if inputLock.isLocked {
             inputLock.unlock()
-            return
+        } else if !inputLock.lock(), let message = inputLock.lastError {
+            lastError = message
         }
-        guard inputLock.lock() else {
-            if let message = inputLock.lastError { lastError = message }
-            return
-        }
-        reconcileDisplayReading()
-        if screenState == .on { enterDimSession(manual: true) }
     }
 
-    /// 锁定状态只能由服务通知：解锁手势发生在事件回调里，控制器无从轮询。
     private func observeInputLock() {
-        inputLock.onLockChanged = { [weak self] locked in
+        inputLock.onEvent = { [weak self] event in
             guard let self else { return }
-            if locked {
+            switch event {
+            case .locked, .localInputBlocked:
                 if preferences.showsInputLockOverlay {
-                    inputLockOverlay.present(service: inputLock)
+                    inputLockOverlay.show(service: inputLock)
                 }
-            } else {
+            case .unlocked(let byLocalGesture):
                 inputLockOverlay.dismissAfterHint()
-                if isSessionActive { exitDimSession(restartAutoOffCountdown: true) }
+                // 手势解锁说明人就在电脑前，屏幕若是暗的就点亮；菜单里解锁多半来自远程，亮度保持原样。
+                if byLocalGesture, isSessionActive { exitDimSession(restartAutoOffCountdown: true) }
             }
         }
     }
