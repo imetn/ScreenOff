@@ -121,6 +121,10 @@ struct MenuBarView: View {
             .frame(height: 36)
             .disabled(!controller.canControlDisplay)
 
+            ForEach(controller.externalDisplays) { display in
+                externalDisplayRow(display)
+            }
+
             HStack(spacing: 8) {
                 Image(systemName: "rectangle.3.group")
                     .foregroundStyle(.secondary)
@@ -167,6 +171,39 @@ struct MenuBarView: View {
             }
             .frame(height: 36)
         }
+    }
+
+    /// 每块外接显示器一行：名称在上，滑杆在下。软件调光只是把画面压暗，背光不变，必须写明。
+    private func externalDisplayRow(_ display: ExternalDisplayService.Display) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Image(systemName: "display.2")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(verbatim: display.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if display.method == .software {
+                    Text("软件调光")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .help("这台显示器不接受亮度指令，只能把画面压暗，背光亮度不变。")
+                }
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(display.brightness) },
+                    set: { controller.setExternalBrightness(Float($0), of: display.id) }
+                ),
+                in: Double(display.method == .software ? ExternalDisplayService.softwareMinimum : 0)...1
+            )
+            .controlSize(.small)
+            .padding(.leading, 28)
+            .accessibilityLabel(Text(verbatim: display.name))
+        }
+        .padding(.vertical, 6)
     }
 
     // MARK: - 自动关屏

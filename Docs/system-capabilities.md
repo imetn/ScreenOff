@@ -12,6 +12,7 @@
 | Remote Stage Manager | `com.apple.WindowManager` / `GloballyEnabled` through CFPreferences | Undocumented preference; separate display Spaces required | Probe availability/type/managed policy, restore key absence, verify readback | Both switch states and restoration verified in System Settings on the test host |
 | Detect physical input | `IOHIDManager` subscription to the built-in keyboard and trackpad | Needs Input Monitoring; requested when auto screen off is first enabled, reconnects automatically once granted | Degrade to the `CGEventSource` reading, state the unreliability in the UI, and offer a System Settings shortcut | Subscription verified; permission flow awaits a signed build |
 | Input lock | `CGEventTap` on `cghidEventTap` that swallows hardware keyboard, trackpad and mouse events and passes events injected by other processes (remote control) untouched; brightness is left alone unless remote mode is active, in which case the display and keyboard backlight go dark and local brightness keys are swallowed until unlock | Needs Accessibility; prompted on first use | Refuse to lock and state the reason when permission is missing; re-enable the tap whenever the system disables it; the tap dies with the process and no lock state is ever persisted | UU Remote events verified to carry the injecting process ID (2026-09-27). Local blocking, remote passthrough while locked and the both-Shift unlock gesture remain outstanding on hardware |
+| External display brightness | Apple displays through `DisplayServices`; other displays through DDC/CI on dynamically resolved `IOAVService` (Apple silicon), used only when exactly one non-Apple display and one external AV service can be paired; otherwise a scaled gamma table | Private API for DisplayServices and IOAVService; gamma is public | Missing symbols, failed DDC reads or ambiguous pairing fall back to gamma dimming, labelled "Software dimming" in the menu | Built without an external display attached; DDC, native and gamma paths are all unverified on hardware |
 | Built-in display brightness | Dynamically resolved `DisplayServices` | Private API, direct distribution | Disable dimming; keep-awake unaffected | Verified on hardware |
 | Keyboard backlight | Dynamically resolved `CoreBrightness` `KeyboardBrightnessClient` | Private API, direct distribution | Disable only this feature; display control unaffected | Verified on hardware |
 | Launch at login | `SMAppService.mainApp` | Public API, user approval | Stay off and show the reason | Awaits a signed build |
@@ -156,6 +157,9 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   trackpad gestures (Mission Control, Spaces, pinch) still get through: gesture events are not in the
   tap mask yet. In remote mode, confirm locking darkens display and keyboard, that the physical
   brightness keys have no lasting effect, and that the unlock hint does not reappear after unlocking.
+- External displays: confirm the detected method per display (see the `external-display` log), that
+  the DDC slider moves the backlight, that the gamma blackout follows screen off and restores on wake,
+  quit and force quit, and that a UU Remote session still sees the picture while the display is black.
 - Complete an end-to-end UU Remote session followed by real local keyboard and trackpad input:
   remote operation must not light the local display or interrupt automatic screen-off.
 - On the signed canonical app, verify launch at login and the complete Input Monitoring flow:
@@ -190,6 +194,12 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   runs (seen on a second MacBook, 2026-09-30, where clicks were blocked but the pointer still moved).
   While locked, the tap therefore warps the pointer back to an anchor after every hardware move or drag;
   events injected by remote software update that anchor, so remote control keeps its pointer.
+- External displays follow the built-in dim session by scaling their gamma tables to zero, which blacks
+  out any display over any connection. Gamma is reverted explicitly on quit and by the system when the
+  process exits, so no snapshot is persisted. Hardware brightness (DDC or DisplayServices) changes only
+  when the user moves a menu slider, never automatically. Software dimming from the slider stops at 10 %
+  so a display is never left black outside a dim session. Clamshell mode is not covered: with the
+  built-in display offline there is no dim session to follow.
 - Only hardware events are swallowed. Events injected by another process pass untouched, so a remote
   session keeps working and can always unlock from the menu bar.
 - The unlock gesture must not depend on any key System Settings can remap: both Shift keys held for one

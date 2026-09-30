@@ -194,3 +194,6 @@
 "熄灭" = "Turn Off";
 "%@。%@" = "%@. %@";
 "%@，%@。%@" = "%@, %@. %@";
+"外接显示器" = "External Display";
+"软件调光" = "Software dimming";
+"这台显示器不接受亮度指令，只能把画面压暗，背光亮度不变。" = "This display does not accept brightness commands, so only the picture is dimmed; its backlight stays the same.";

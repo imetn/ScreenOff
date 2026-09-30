@@ -25,6 +25,8 @@ final class ScreenOffController {
     private(set) var defaultDisplayModeDescription = RemoteDesktopService.defaultDisplayDescription()
     /// 台前调度当前状态；nil 表示系统不支持或被描述文件强制，菜单里的开关随之禁用。
     private(set) var stageManagerEnabled = RemoteDesktopService.stageManagerState()
+    /// 已连接的外接显示器，菜单据此为每块显示器画一条亮度滑杆。
+    private(set) var externalDisplays: [ExternalDisplayService.Display] = []
     /// 远程模式下关闭输入时的全黑状态：屏幕与键盘背光保持为 0，本机亮度键失效，直到解锁或用户主动调亮。
     @ObservationIgnored private var lockBlackoutTask: Task<Void, Never>?
     @ObservationIgnored private var remoteTask: Task<Void, Never>?
@@ -35,6 +37,7 @@ final class ScreenOffController {
 
     @ObservationIgnored private let power = PowerAssertionService()
     @ObservationIgnored private let display = DisplayBrightnessService()
+    @ObservationIgnored private let external = ExternalDisplayService()
     @ObservationIgnored private let keyboard = KeyboardBacklightService()
     @ObservationIgnored private let powerSource = PowerSourceMonitor()
     @ObservationIgnored private let input = PhysicalInputMonitor()
@@ -97,6 +100,7 @@ final class ScreenOffController {
     func start() {
         log.notice("启动：display=\(self.display.isAvailable) keyboard=\(self.keyboard.isAvailable)")
         restoreLeftoverStateIfNeeded()
+        refreshExternalDisplays()
         if remoteMode.needsRecovery { restoreRemoteMode() }
         observeInputLock()
         reconcileLidWake()
@@ -122,6 +126,7 @@ final class ScreenOffController {
         tickTask?.cancel()
         tickTask = nil
         if isSessionActive { exitDimSession() }
+        external.restoreAll()
         power.releaseAll()
         powerSource.stop()
         input.stop()
@@ -281,6 +286,7 @@ final class ScreenOffController {
         await remoteTask?.value
         await remoteMode.deactivate()
         if isSessionActive { exitDimSession() }
+        external.restoreAll()
     }
 
     func setAutoScreenOff(_ enabled: Bool) {
@@ -458,6 +464,25 @@ final class ScreenOffController {
         }
     }
 
+    func setExternalBrightness(_ value: Float, of id: CGDirectDisplayID) {
+        external.setBrightness(value, of: id)
+        externalDisplays = external.displays
+    }
+
+    private func refreshExternalDisplays() {
+        Task { [weak self] in
+            guard let self else { return }
+            await external.refresh()
+            externalDisplays = external.displays
+            syncExternalBlackout()
+        }
+    }
+
+    /// 外接显示器跟随内建屏的暗屏会话：只要 App 关过内建屏（留有原亮度快照），外接显示器就保持全黑。
+    private func syncExternalBlackout() {
+        external.setBlackout(preferences.pendingDisplayBrightness != nil && Self.isDark(displayBrightness))
+    }
+
     /// 拖动亮度滑杆。暗屏中拖动视为用户主动干预：直接以新值结束会话。
     func setDisplayBrightness(_ value: Float) {
         endLockBlackout()
@@ -498,6 +523,7 @@ final class ScreenOffController {
             restartManualAutoOffCountdown()
         }
         lastError = nil
+        syncExternalBlackout()
         refreshSchedule()
     }
 
@@ -507,6 +533,7 @@ final class ScreenOffController {
         reconcileDisplayReading()
         defaultDisplayModeDescription = RemoteDesktopService.defaultDisplayDescription()
         stageManagerEnabled = RemoteDesktopService.stageManagerState()
+        refreshExternalDisplays()
         isOnACPower = powerSource.isOnACPower
         launchAtLogin = LoginItemService.isEnabled
         syncInputMonitoring(requestAccess: false)
@@ -585,6 +612,7 @@ final class ScreenOffController {
         wakeAllowedAfter = manual ? clock.now.advanced(by: manualWakeGrace) : clock.now
         lastError = nil
         log.info("进入暗屏会话 display=\(dimDisplay) keyboard=\(dimKeyboard) manual=\(manual)")
+        syncExternalBlackout()
         refreshSchedule()
     }
 
@@ -616,6 +644,7 @@ final class ScreenOffController {
             manualWakeAutoOffAllowedAfter = nil
         }
         log.info("退出暗屏会话 brightness=\(self.displayBrightness)")
+        syncExternalBlackout()
         refreshSchedule()
     }
 
@@ -697,6 +726,7 @@ final class ScreenOffController {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.defaultDisplayModeDescription = RemoteDesktopService.defaultDisplayDescription()
+                self.refreshExternalDisplays()
                 if self.remoteMode.needsRecovery { self.restoreRemoteMode() }
             }
         }
@@ -780,6 +810,7 @@ final class ScreenOffController {
             preferences.pendingDisplayBrightness = nil
             restoreKeyboardBacklightIfNeeded()
             wakeAllowedAfter = nil
+            syncExternalBlackout()
         }
     }
 

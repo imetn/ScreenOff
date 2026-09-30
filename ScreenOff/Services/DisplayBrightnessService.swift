@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import os
 
-/// 内建屏幕亮度控制。
+/// 屏幕亮度控制：内建屏，以及同样走 DisplayServices 的苹果外接显示器。
 ///
 /// 通过 `dlopen` 动态解析 `DisplayServices` 私有框架；符号缺失时整体降级为不可用，
 /// 绝不因缺符号崩溃，也绝不在读取失败时写入。
@@ -10,11 +10,13 @@ import os
 final class DisplayBrightnessService {
     private typealias GetBrightness = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
     private typealias SetBrightness = @convention(c) (CGDirectDisplayID, Float) -> Int32
+    private typealias CanChangeBrightness = @convention(c) (CGDirectDisplayID) -> Bool
 
     private let log = Logger(subsystem: AppLog.subsystem, category: "display")
 
     private let getBrightness: GetBrightness?
     private let setBrightness: SetBrightness?
+    private let canChangeBrightness: CanChangeBrightness?
 
     /// 能力探测结果：读写两个符号齐备才认为可用。
     let isAvailable: Bool
@@ -31,6 +33,7 @@ final class DisplayBrightnessService {
 
         getBrightness = symbol("DisplayServicesGetBrightness", as: GetBrightness.self)
         setBrightness = symbol("DisplayServicesSetBrightness", as: SetBrightness.self)
+        canChangeBrightness = symbol("DisplayServicesCanChangeBrightness", as: CanChangeBrightness.self)
 
         isAvailable = getBrightness != nil && setBrightness != nil
 
@@ -50,12 +53,30 @@ final class DisplayBrightnessService {
         return displays.first { CGDisplayIsBuiltin($0) != 0 }
     }
 
-    /// 读取当前亮度，范围 0…1；失败返回 nil。
+    /// 读取内建屏当前亮度，范围 0…1；失败返回 nil。
     func brightness() -> Float? {
-        guard let getBrightness, let display = builtinDisplay else { return nil }
+        guard let display = builtinDisplay else { return nil }
+        return brightness(of: display)
+    }
+
+    /// 写入内建屏亮度。范围外的值会被夹紧到 0…1。
+    @discardableResult
+    func setBrightness(_ value: Float) -> Bool {
+        guard let display = builtinDisplay else { return false }
+        return setBrightness(value, of: display)
+    }
+
+    /// 外接显示器是否由 DisplayServices 直接调光（Studio Display、Pro Display XDR 等苹果显示器）。
+    func canControl(_ display: CGDirectDisplayID) -> Bool {
+        guard let canChangeBrightness, getBrightness != nil, setBrightness != nil else { return false }
+        return canChangeBrightness(display) && brightness(of: display) != nil
+    }
+
+    func brightness(of display: CGDirectDisplayID) -> Float? {
+        guard let getBrightness else { return nil }
         var value: Float = 0
         guard getBrightness(display, &value) == 0 else {
-            log.error("读取亮度失败")
+            log.error("读取亮度失败 display=\(display)")
             return nil
         }
         guard value.isFinite, value >= 0, value <= 1 else {
@@ -65,14 +86,13 @@ final class DisplayBrightnessService {
         return value
     }
 
-    /// 写入亮度。范围外的值会被夹紧到 0…1。
     @discardableResult
-    func setBrightness(_ value: Float) -> Bool {
-        guard let setBrightness, let display = builtinDisplay else { return false }
+    func setBrightness(_ value: Float, of display: CGDirectDisplayID) -> Bool {
+        guard let setBrightness else { return false }
         let clamped = min(max(value, 0), 1)
         let result = setBrightness(display, clamped)
         if result != 0 {
-            log.error("写入亮度失败 value=\(clamped) code=\(result)")
+            log.error("写入亮度失败 display=\(display) value=\(clamped) code=\(result)")
             return false
         }
         return true

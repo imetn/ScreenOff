@@ -62,6 +62,7 @@
 		F3C9FC08F835EAC7276B30E7 /* ScreenOffController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55C6DBDFA32E6792FEC56DA2 /* ScreenOffController.swift */; };
 		FCE7675453513200131D539F /* IdleDelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61A2C46632CB743D0BE2DA51 /* IdleDelay.swift */; };
 		FD260B351D31D207A4FEEDB9 /* UpdateSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23AE7EF23F21B0DAFFEC3CB1 /* UpdateSource.swift */; };
+		FE7FB2EC2B3A690E633CE615 /* ExternalDisplayService.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10859FE4237B88D0BD79698 /* ExternalDisplayService.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -144,6 +145,7 @@
 		DA082031FE0479FD3D7316DB /* PowerAssertionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerAssertionService.swift; sourceTree = "<group>"; };
 		DA3783566917565597D454D4 /* ScreenOffShortcutServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenOffShortcutServiceTests.swift; sourceTree = "<group>"; };
 		DFDEC1EEA7AB6F76D3924427 /* SystemPowerSetting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemPowerSetting.swift; sourceTree = "<group>"; };
+		E10859FE4237B88D0BD79698 /* ExternalDisplayService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalDisplayService.swift; sourceTree = "<group>"; };
 		EB209433AD02F2C8234E66BF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F3BA94F1A77D447ABD051773 /* InputLockService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputLockService.swift; sourceTree = "<group>"; };
 		FE30BA683970B8B26C37FA1A /* AppPresentationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPresentationController.swift; sourceTree = "<group>"; };
@@ -221,6 +223,7 @@
 				4C17336C982BBF6CC27D888F /* AppLog.swift */,
 				FE30BA683970B8B26C37FA1A /* AppPresentationController.swift */,
 				7B96AFC3197262790F7B4B45 /* DisplayBrightnessService.swift */,
+				E10859FE4237B88D0BD79698 /* ExternalDisplayService.swift */,
 				F3BA94F1A77D447ABD051773 /* InputLockService.swift */,
 				94BFEAE878E5F767D446D137 /* KeyboardBacklightService.swift */,
 				43572DEF8F4C01AA51E72DB0 /* LidWakeService.swift */,
@@ -447,6 +450,7 @@
 				B4108E1B0748966D74D822C4 /* AppLog.swift in Sources */,
 				743CF09CF072D1A3CD56BBEE /* AppPresentationController.swift in Sources */,
 				89CEA7BEC0486D54F2E6CC6B /* DisplayBrightnessService.swift in Sources */,
+				FE7FB2EC2B3A690E633CE615 /* ExternalDisplayService.swift in Sources */,
 				87D351E8EED50710DF141AED /* IdleDelay.swift in Sources */,
 				1012443F42760C6B0843456C /* InputLockOverlay.swift in Sources */,
 				4F4156E1938FE1C0AC6F6F26 /* InputLockService.swift in Sources */,

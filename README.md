@@ -13,7 +13,7 @@ Screen Off is made for vibe coding and remote Mac setups. It turns off the built
 
 ## What it does
 
-- Turn the display off now or automatically after an idle period.
+- Turn the display off now or automatically after an idle period; external displays go dark with it and get their own brightness slider.
 - Keep the Mac awake while remote input leaves the local display dark.
 - Restore the previous display and keyboard brightness when local input returns.
 - Lock the local keyboard and trackpad while remote input keeps working; unlock locally by holding both Shift keys for one second.
