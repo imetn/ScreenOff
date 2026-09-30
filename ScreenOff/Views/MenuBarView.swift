@@ -122,6 +122,26 @@ struct MenuBarView: View {
             .disabled(!controller.canControlDisplay)
 
             HStack(spacing: 8) {
+                Image(systemName: "rectangle.3.group")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text("台前调度")
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { controller.stageManagerEnabled ?? false },
+                    set: { controller.setStageManager($0) }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .accessibilityLabel("台前调度")
+                .accessibilityIdentifier("toggleStageManager")
+            }
+            .frame(height: 36)
+            .disabled(controller.stageManagerEnabled == nil)
+
+            HStack(spacing: 8) {
                 Image(systemName: "cup.and.saucer")
                     .foregroundStyle(.secondary)
                     .frame(width: 20)

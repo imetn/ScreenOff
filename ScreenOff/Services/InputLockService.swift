@@ -15,7 +15,8 @@ import os
 ///    前者原样放行，远程端因此始终能操作，也始终能在菜单里恢复输入；
 /// 4. 解锁手势只用 Shift。系统设置能改 Fn、Control、Option、Command 与大写锁定，改不了 Shift；
 ///    旧的 Fn + Delete 还会被键盘驱动翻译成「向前删除」，在实体键盘上从未生效过；
-/// 5. 不拦截 systemDefined 事件，亮度、音量等硬件键在锁定期间仍然可用。
+/// 5. systemDefined 事件默认放行，亮度、音量等硬件键在锁定期间仍然可用；
+///    只有远程模式下的全黑锁定才吞掉本机的屏幕与键盘亮度键。
 @MainActor
 @Observable
 final class InputLockService {
@@ -42,6 +43,11 @@ final class InputLockService {
     private static let leftShiftMask: UInt64 = 0x02
     private static let rightShiftMask: UInt64 = 0x04
     private static let progressInterval: TimeInterval = 0.04
+    /// NX_SYSDEFINED 事件类型与其中的辅助键子类型（NX_SUBTYPE_AUX_CONTROL_BUTTONS）。
+    private static let systemDefinedType: UInt32 = 14
+    private static let auxControlSubtype: Int16 = 8
+    /// ev_keymap.h：屏幕亮度加减（2、3）与键盘背光加减、开关（21、22、23）。
+    private static let brightnessKeys: Set<Int> = [2, 3, 21, 22, 23]
 
     private(set) var isLocked = false
     private(set) var stage: Stage = .locked
@@ -49,6 +55,8 @@ final class InputLockService {
     private(set) var lastError: String?
 
     @ObservationIgnored var onEvent: (@MainActor (Event) -> Void)?
+    /// 为真时连本机的亮度键也吞掉，由控制器在远程模式下锁定时打开，解锁即关闭。
+    @ObservationIgnored var blocksBrightnessKeys = false
 
     @ObservationIgnored private var tap: CFMachPort?
     @ObservationIgnored private var runLoopSource: CFRunLoopSource?
@@ -112,7 +120,8 @@ final class InputLockService {
             (1 << CGEventType.leftMouseDragged.rawValue) |
             (1 << CGEventType.rightMouseDragged.rawValue) |
             (1 << CGEventType.otherMouseDragged.rawValue) |
-            (1 << CGEventType.scrollWheel.rawValue)
+            (1 << CGEventType.scrollWheel.rawValue) |
+            (1 << Self.systemDefinedType)
 
         let context = Unmanaged.passUnretained(self).toOpaque()
         guard let tap = CGEvent.tapCreate(
@@ -191,6 +200,13 @@ final class InputLockService {
         guard isLocked else { return Unmanaged.passUnretained(event) }
 
         let sourcePID = event.getIntegerValueField(.eventSourceUnixProcessID)
+        if type.rawValue == Self.systemDefinedType {
+            guard blocksBrightnessKeys, sourcePID == 0, Self.isBrightnessKey(event) else {
+                return Unmanaged.passUnretained(event)
+            }
+            blockedCount += 1
+            return nil
+        }
         guard sourcePID == 0 else {
             passedCount += 1
             passedSources.insert(sourcePID)
@@ -201,8 +217,14 @@ final class InputLockService {
         if type == .flagsChanged {
             if Self.bothShiftsDown(event.flags) { beginHold() } else { finishHold() }
         }
-        onEvent?(.localInputBlocked)
+        // 这一下可能恰好完成了解锁手势，解锁后不能再把提示叫出来。
+        if isLocked { onEvent?(.localInputBlocked) }
         return nil
+    }
+
+    private static func isBrightnessKey(_ event: CGEvent) -> Bool {
+        guard let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == auxControlSubtype else { return false }
+        return brightnessKeys.contains((nsEvent.data1 & 0xFFFF_0000) >> 16)
     }
 
     private static func bothShiftsDown(_ flags: CGEventFlags) -> Bool {

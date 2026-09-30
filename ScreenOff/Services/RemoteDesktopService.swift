@@ -15,6 +15,23 @@ final class RemoteDesktopService: RemoteModeEnvironment {
         FileManager.default.fileExists(atPath: "/System/Library/CoreServices/WindowManager.app")
     }
 
+    /// 菜单栏开关用的当前状态；功能缺失或被描述文件强制时返回 nil，界面据此禁用开关。
+    static func stageManagerState() -> Bool? {
+        guard stageManagerAvailable, !CFPreferencesAppValueIsForced(stageKey, stageDomain) else { return nil }
+        return ((try? readStageManager()) ?? nil) ?? false
+    }
+
+    static func setStageManagerEnabled(_ enabled: Bool) -> Bool {
+        do {
+            try setStageManager(enabled)
+            log.notice("菜单切换台前调度为 \(enabled)")
+            return true
+        } catch {
+            log.error("菜单切换台前调度失败：\(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
     static func defaultDisplayDescription() -> String {
         guard let display = builtinDisplay(),
               let target = RemoteDisplayMode.recommended(in: modes(display).map(describe)) else {

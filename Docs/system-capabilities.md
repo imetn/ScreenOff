@@ -11,7 +11,7 @@
 | Remote Dock settings | Dynamically resolved CoreDock SPI in HIServices | Private API; direct distribution | Capture first, verify readback, roll back failures | Visibility, size and restoration verified on hardware |
 | Remote Stage Manager | `com.apple.WindowManager` / `GloballyEnabled` through CFPreferences | Undocumented preference; separate display Spaces required | Probe availability/type/managed policy, restore key absence, verify readback | Both switch states and restoration verified in System Settings on the test host |
 | Detect physical input | `IOHIDManager` subscription to the built-in keyboard and trackpad | Needs Input Monitoring; requested when auto screen off is first enabled, reconnects automatically once granted | Degrade to the `CGEventSource` reading, state the unreliability in the UI, and offer a System Settings shortcut | Subscription verified; permission flow awaits a signed build |
-| Input lock | `CGEventTap` on `cghidEventTap` that swallows hardware keyboard, trackpad and mouse events and passes events injected by other processes (remote control) untouched; display brightness is left alone | Needs Accessibility; prompted on first use | Refuse to lock and state the reason when permission is missing; re-enable the tap whenever the system disables it; the tap dies with the process and no lock state is ever persisted | UU Remote events verified to carry the injecting process ID (2026-09-27). Local blocking, remote passthrough while locked and the both-Shift unlock gesture remain outstanding on hardware |
+| Input lock | `CGEventTap` on `cghidEventTap` that swallows hardware keyboard, trackpad and mouse events and passes events injected by other processes (remote control) untouched; brightness is left alone unless remote mode is active, in which case the display and keyboard backlight go dark and local brightness keys are swallowed until unlock | Needs Accessibility; prompted on first use | Refuse to lock and state the reason when permission is missing; re-enable the tap whenever the system disables it; the tap dies with the process and no lock state is ever persisted | UU Remote events verified to carry the injecting process ID (2026-09-27). Local blocking, remote passthrough while locked and the both-Shift unlock gesture remain outstanding on hardware |
 | Built-in display brightness | Dynamically resolved `DisplayServices` | Private API, direct distribution | Disable dimming; keep-awake unaffected | Verified on hardware |
 | Keyboard backlight | Dynamically resolved `CoreBrightness` `KeyboardBrightnessClient` | Private API, direct distribution | Disable only this feature; display control unaffected | Verified on hardware |
 | Launch at login | `SMAppService.mainApp` | Public API, user approval | Stay off and show the reason | Awaits a signed build |
@@ -154,7 +154,8 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   must keep working while the local keyboard, trackpad clicks, scrolling and pointer movement are
   swallowed; holding both Shift keys for one second must unlock. Also check whether local multi-finger
   trackpad gestures (Mission Control, Spaces, pinch) still get through: gesture events are not in the
-  tap mask yet.
+  tap mask yet. In remote mode, confirm locking darkens display and keyboard, that the physical
+  brightness keys have no lasting effect, and that the unlock hint does not reappear after unlocking.
 - Complete an end-to-end UU Remote session followed by real local keyboard and trackpad input:
   remote operation must not light the local display or interrupt automatic screen-off.
 - On the signed canonical app, verify launch at login and the complete Input Monitoring flow:
@@ -191,9 +192,15 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   second. The hint appears when locking and whenever local input is blocked, then hides after a few
   seconds so it does not cover the screen a remote session is using. It can be switched off in Settings,
   but the gesture itself never changes.
-- Locking input never changes display brightness; the display stays under the user's control. Unlocking
-  by the local gesture ends an active dim session, because someone is at the Mac; unlocking from the
-  menu leaves brightness as it is.
+- Outside remote mode, locking input never changes brightness; the display stays as it was. In remote
+  mode nobody is meant to be at the Mac, so locking also dims the display and keyboard backlight through
+  the snapshot-first dim session and swallows local brightness and keyboard-backlight keys
+  (`NX_SYSDEFINED` auxiliary keys 2, 3, 21, 22, 23 with source process ID zero). Because Apple silicon
+  may apply brightness keys before any event tap, a 250 ms check also pushes brightness back to zero.
+  This only runs while a brightness snapshot exists, and stops on unlock, on leaving remote mode, and
+  when the user changes brightness or the display toggle from the menu.
+- Unlocking by the local gesture lights the display to the saved brightness (or a safe default),
+  because someone is at the Mac; unlocking from the menu leaves brightness as it is.
 - The event tap reads only each event's source process ID and, on modifier changes, whether both Shift
   keys are down. It stores no content, and leaves system-defined events alone so hardware brightness and
   volume keys keep working while locked.

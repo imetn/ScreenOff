@@ -23,6 +23,10 @@ final class ScreenOffController {
     let inputLock = InputLockService()
     let lidWake = LidWakeService()
     private(set) var defaultDisplayModeDescription = RemoteDesktopService.defaultDisplayDescription()
+    /// 台前调度当前状态；nil 表示系统不支持或被描述文件强制，菜单里的开关随之禁用。
+    private(set) var stageManagerEnabled = RemoteDesktopService.stageManagerState()
+    /// 远程模式下关闭输入时的全黑状态：屏幕与键盘背光保持为 0，本机亮度键失效，直到解锁或用户主动调亮。
+    @ObservationIgnored private var lockBlackoutTask: Task<Void, Never>?
     @ObservationIgnored private var remoteTask: Task<Void, Never>?
     @ObservationIgnored private var remoteOwnsDimSession = false
     @ObservationIgnored private var shuttingDown = false
@@ -204,6 +208,13 @@ final class ScreenOffController {
         }
     }
 
+    func setStageManager(_ enabled: Bool) {
+        if !RemoteDesktopService.setStageManagerEnabled(enabled) {
+            lastError = String(localized: "系统未保存台前调度设置")
+        }
+        stageManagerEnabled = RemoteDesktopService.stageManagerState()
+    }
+
     /// Serializes entry/exit; a second click cannot overwrite the original settings snapshot.
     func toggleRemoteMode() {
         guard remoteTask == nil, !shuttingDown else { return }
@@ -245,6 +256,7 @@ final class ScreenOffController {
 
     private func restoreRemoteMode() {
         guard remoteTask == nil else { return }
+        endLockBlackout()
         remoteTask = Task { [weak self] in
             guard let self else { return }
             await remoteMode.deactivate()
@@ -304,13 +316,52 @@ final class ScreenOffController {
     }
 
     /// 关闭输入：只锁本机键盘与触控板，远程注入的输入照常放行。
-    /// 屏幕亮度不跟着变：远程端看得见、调得动，要不要关屏由用户自己决定。
+    /// 远程模式下人不在电脑前，屏幕、键盘背光一并关掉，本机亮度键也失效；
+    /// 否则亮度保持锁定前的样子，由用户自己决定。
     func toggleInputLock() {
         if inputLock.isLocked {
             inputLock.unlock()
-        } else if !inputLock.lock(), let message = inputLock.lastError {
+        } else if inputLock.lock() {
+            if remoteMode.isActive { beginLockBlackout() }
+        } else if let message = inputLock.lastError {
             lastError = message
         }
+    }
+
+    private func beginLockBlackout() {
+        reconcileDisplayReading()
+        if screenState == .on {
+            enterDimSession(manual: true, keyboardOverride: true)
+        } else if preferences.pendingKeyboardBrightness == nil, keyboard.isAvailable, let current = keyboard.brightness() {
+            // 屏幕早已被远程模式关掉，但键盘背光可能还亮着。
+            preferences.pendingKeyboardBrightness = current
+            if !keyboard.setBrightness(0) { preferences.pendingKeyboardBrightness = nil }
+        }
+        // 没有原亮度快照就不强压亮度，否则解锁时无从还原。
+        guard preferences.pendingDisplayBrightness != nil else { return }
+        inputLock.blocksBrightnessKeys = true
+        lockBlackoutTask?.cancel()
+        // Apple 芯片上亮度键可能不经过事件拦截，靠轮询兜底把亮度压回 0。
+        lockBlackoutTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self, inputLock.isLocked,
+                      preferences.pendingDisplayBrightness != nil else { return }
+                if let current = display.brightness(), !Self.isDark(current), display.setBrightness(0) {
+                    displayBrightness = 0
+                }
+                if preferences.pendingKeyboardBrightness != nil, let current = keyboard.brightness(), current > 0.0001 {
+                    keyboard.setBrightness(0)
+                }
+            }
+        }
+        log.notice("远程模式下关闭输入：屏幕与键盘背光保持关闭")
+    }
+
+    private func endLockBlackout() {
+        lockBlackoutTask?.cancel()
+        lockBlackoutTask = nil
+        inputLock.blocksBrightnessKeys = false
     }
 
     private func observeInputLock() {
@@ -322,14 +373,19 @@ final class ScreenOffController {
                     inputLockOverlay.show(service: inputLock)
                 }
             case .unlocked(let byLocalGesture):
+                endLockBlackout()
                 inputLockOverlay.dismissAfterHint()
                 // 手势解锁说明人就在电脑前，屏幕若是暗的就点亮；菜单里解锁多半来自远程，亮度保持原样。
-                if byLocalGesture, isSessionActive { exitDimSession(restartAutoOffCountdown: true) }
+                if byLocalGesture {
+                    reconcileDisplayReading()
+                    if isSessionActive || screenState == .off { exitDimSession(restartAutoOffCountdown: true) }
+                }
             }
         }
     }
 
     func toggleScreen() {
+        endLockBlackout()
         reconcileDisplayReading()
         if screenState == .off {
             exitDimSession(restartAutoOffCountdown: true)
@@ -404,6 +460,7 @@ final class ScreenOffController {
 
     /// 拖动亮度滑杆。暗屏中拖动视为用户主动干预：直接以新值结束会话。
     func setDisplayBrightness(_ value: Float) {
+        endLockBlackout()
         let clamped = min(max(value, 0), 1)
         let previous = displayBrightness
         let createdSnapshot = Self.isDark(clamped) && preferences.pendingDisplayBrightness == nil
@@ -449,6 +506,7 @@ final class ScreenOffController {
     func refreshReadings() {
         reconcileDisplayReading()
         defaultDisplayModeDescription = RemoteDesktopService.defaultDisplayDescription()
+        stageManagerEnabled = RemoteDesktopService.stageManagerState()
         isOnACPower = powerSource.isOnACPower
         launchAtLogin = LoginItemService.isEnabled
         syncInputMonitoring(requestAccess: false)
