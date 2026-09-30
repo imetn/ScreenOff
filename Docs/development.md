@@ -3,7 +3,7 @@
 ## Environment
 
 - macOS 14 or later.
-- Xcode 26.6 (stable). The release script also defaults to the stable toolchain; set `DEVELOPER_DIR`
+- Xcode 27.0 (stable). The release script also defaults to the stable toolchain; set `DEVELOPER_DIR`
   explicitly when a beta SDK is required.
 - XcodeGen.
 - A real Apple Silicon MacBook for verifying system capabilities.
@@ -50,7 +50,7 @@ GitHub URLs are compiled into the app's `Info.plist`.
 The scripts support these optional overrides:
 
 - `DEVELOPER_DIR`: selects the Xcode toolchain. The build and release scripts default to the stable
-  Xcode 26.6; set this explicitly when a beta SDK is required.
+  Xcode 27.0; set this explicitly when a beta SDK is required.
 - `SCREENOFF_TEAM_ID`: the Developer ID team, fixed to the company team `PRYY9PKKUP` by default.
 - `SCREENOFF_SIGNING_IDENTITY`: the full Developer ID Application identity used by local runs;
   defaults to the company identity for `SCREENOFF_TEAM_ID`.
@@ -189,7 +189,8 @@ the boundary statement — what it can and cannot see — lives in the tooltip.
 
 The 320 pt menu popover leads with the two mode actions, Remote Mode and Lock Input, as prominent
 buttons that turn filled while active. A divider separates them from the persistent-state rows: a
-display toggle and a stay-awake row. The display row is labelled "Display" rather than "Turn Off
+display toggle, a Stage Manager toggle (disabled when the system lacks it or a profile forces it) and a
+stay-awake row. The display row is labelled "Display" rather than "Turn Off
 Display" — a toggle beside an action label reads ambiguously, because "on" would name neither the
 screen nor the feature. Automatic screen off follows, with a native idle-duration picker, then Settings
 and Quit. Settings carries no ellipsis: it opens a window rather than asking for further input. The

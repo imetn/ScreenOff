@@ -23,8 +23,8 @@ case "$MODE" in
         ;;
 esac
 
-if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode-26.6.0.app" ]]; then
-    export DEVELOPER_DIR="/Applications/Xcode-26.6.0.app/Contents/Developer"
+if [[ -z "${DEVELOPER_DIR:-}" && -d "/Applications/Xcode-27.0.0.app" ]]; then
+    export DEVELOPER_DIR="/Applications/Xcode-27.0.0.app/Contents/Developer"
 fi
 
 if ! command -v xcodegen >/dev/null 2>&1; then
