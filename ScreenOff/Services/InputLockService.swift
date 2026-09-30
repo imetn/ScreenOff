@@ -51,6 +51,9 @@ final class InputLockService {
 
     private(set) var isLocked = false
     private(set) var stage: Stage = .locked
+    /// 本机左右 Shift 是否按着，浮层据此点亮对应的键帽。
+    private(set) var leftShiftDown = false
+    private(set) var rightShiftDown = false
     /// 最近一次锁定失败的原因，nil 表示没有未处理的失败。
     private(set) var lastError: String?
 
@@ -146,6 +149,8 @@ final class InputLockService {
         isLocked = true
         stage = .locked
         lastError = nil
+        leftShiftDown = false
+        rightShiftDown = false
         blockedCount = 0
         passedCount = 0
         passedSources = []
@@ -170,6 +175,8 @@ final class InputLockService {
         }
         tap = nil
         runLoopSource = nil
+        leftShiftDown = false
+        rightShiftDown = false
         guard isLocked else { return }
         isLocked = false
         let sources = passedSources.sorted().map(String.init).joined(separator: ",")
@@ -215,7 +222,12 @@ final class InputLockService {
 
         blockedCount += 1
         if type == .flagsChanged {
-            if Self.bothShiftsDown(event.flags) { beginHold() } else { finishHold() }
+            let raw = event.flags.rawValue
+            let left = raw & Self.leftShiftMask != 0
+            let right = raw & Self.rightShiftMask != 0
+            if left != leftShiftDown { leftShiftDown = left }
+            if right != rightShiftDown { rightShiftDown = right }
+            if left && right { beginHold() } else { finishHold() }
         }
         // 这一下可能恰好完成了解锁手势，解锁后不能再把提示叫出来。
         if isLocked { onEvent?(.localInputBlocked) }
@@ -225,11 +237,6 @@ final class InputLockService {
     private static func isBrightnessKey(_ event: CGEvent) -> Bool {
         guard let nsEvent = NSEvent(cgEvent: event), nsEvent.subtype.rawValue == auxControlSubtype else { return false }
         return brightnessKeys.contains((nsEvent.data1 & 0xFFFF_0000) >> 16)
-    }
-
-    private static func bothShiftsDown(_ flags: CGEventFlags) -> Bool {
-        let raw = flags.rawValue
-        return raw & leftShiftMask != 0 && raw & rightShiftMask != 0
     }
 
     private func beginHold() {

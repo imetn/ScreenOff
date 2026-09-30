@@ -71,24 +71,27 @@ struct InputLockOverlayView: View {
         }
     }
 
+    /// 按住解锁时两个键帽一起亮；只按了一侧就只亮那一侧，告诉用户另一只手还差哪个键。
     private func keyCap(symbolLeading: Bool) -> some View {
-        HStack(spacing: 5) {
+        let lit = isArmed || (symbolLeading ? service.leftShiftDown : service.rightShiftDown)
+        return HStack(spacing: 5) {
             if symbolLeading { shiftSymbol }
             Text(verbatim: "shift")
                 .font(.system(size: 12, weight: .medium))
             if !symbolLeading { shiftSymbol }
         }
-        .foregroundStyle(isArmed ? Color.white : Color.primary.opacity(0.8))
+        .foregroundStyle(lit ? Color.white : Color.primary.opacity(0.8))
         .padding(.horizontal, 11)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isArmed ? Color.accentColor : Color.primary.opacity(0.07))
+                .fill(lit ? Color.accentColor : Color.primary.opacity(0.07))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.primary.opacity(isArmed ? 0 : 0.12), lineWidth: 0.5)
+                .strokeBorder(Color.primary.opacity(lit ? 0 : 0.12), lineWidth: 0.5)
         )
+        .animation(.easeOut(duration: 0.12), value: lit)
     }
 
     private var shiftSymbol: some View {
