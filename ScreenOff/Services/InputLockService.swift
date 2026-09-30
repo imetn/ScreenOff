@@ -43,6 +43,9 @@ final class InputLockService {
     private static let leftShiftMask: UInt64 = 0x02
     private static let rightShiftMask: UInt64 = 0x04
     private static let progressInterval: TimeInterval = 0.04
+    private static let pointerMoveTypes: Set<CGEventType> = [
+        .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+    ]
     /// NX_SYSDEFINED 事件类型与其中的辅助键子类型（NX_SUBTYPE_AUX_CONTROL_BUTTONS）。
     private static let systemDefinedType: UInt32 = 14
     private static let auxControlSubtype: Int16 = 8
@@ -71,6 +74,9 @@ final class InputLockService {
     @ObservationIgnored private var blockedCount = 0
     @ObservationIgnored private var passedCount = 0
     @ObservationIgnored private var passedSources: Set<Int64> = []
+    /// 指针应停留的位置。吞掉事件拦不住指针：系统在事件到达 tap 之前就已移动了它，
+    /// 所以本机移动后要拉回这里；远程移动则更新这里。
+    @ObservationIgnored private var pointerAnchor: CGPoint?
     @ObservationIgnored private let log = Logger(subsystem: AppLog.subsystem, category: "input-lock")
 
     /// 是否已取得辅助功能授权。界面读这份缓存，否则 SwiftUI 无从得知授权在系统设置里发生了变化。
@@ -151,6 +157,7 @@ final class InputLockService {
         lastError = nil
         leftShiftDown = false
         rightShiftDown = false
+        pointerAnchor = CGEvent(source: nil)?.location
         blockedCount = 0
         passedCount = 0
         passedSources = []
@@ -214,13 +221,16 @@ final class InputLockService {
             blockedCount += 1
             return nil
         }
+        let movesPointer = Self.pointerMoveTypes.contains(type)
         guard sourcePID == 0 else {
+            if movesPointer { pointerAnchor = event.location }
             passedCount += 1
             passedSources.insert(sourcePID)
             return Unmanaged.passUnretained(event)
         }
 
         blockedCount += 1
+        if movesPointer, let pointerAnchor { CGWarpMouseCursorPosition(pointerAnchor) }
         if type == .flagsChanged {
             let raw = event.flags.rawValue
             let left = raw & Self.leftShiftMask != 0

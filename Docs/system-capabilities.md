@@ -186,6 +186,10 @@ compatibility checks, particularly for the undocumented Dock and Stage Manager a
   quit, and is re-enabled immediately whenever the system disables it. Nothing about it is persisted,
   so every launch — including after a forced restart or with launch at login — starts unlocked. A hung
   main thread lets the system time the tap out, which also passes input through.
+- Swallowing a mouse event does not stop the pointer: the HID system moves it before any event tap
+  runs (seen on a second MacBook, 2026-09-30, where clicks were blocked but the pointer still moved).
+  While locked, the tap therefore warps the pointer back to an anchor after every hardware move or drag;
+  events injected by remote software update that anchor, so remote control keeps its pointer.
 - Only hardware events are swallowed. Events injected by another process pass untouched, so a remote
   session keeps working and can always unlock from the menu bar.
 - The unlock gesture must not depend on any key System Settings can remap: both Shift keys held for one
