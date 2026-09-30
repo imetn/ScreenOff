@@ -87,7 +87,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         if controller.lidWake.readiness == .requiresApproval {
-                            Button("前往批准…") { controller.lidWake.openLoginItemsSettings() }
+                            Button("前往批准…") { controller.lidWake.requestApproval() }
                                 .buttonStyle(.link)
                                 .font(.caption)
                         }
@@ -351,7 +351,7 @@ struct SettingsView: View {
                 detail: String(localized: "「合盖后保持唤醒」靠它写入系统睡眠设置。"),
                 privacyNote: String(localized: "只做这一件事，不读取其他数据。"),
                 state: lidWakePermissionState,
-                action: { controller.lidWake.openLoginItemsSettings() }
+                action: { controller.lidWake.requestApproval() }
             ))
         }
         return items

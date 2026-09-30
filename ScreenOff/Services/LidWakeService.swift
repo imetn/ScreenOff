@@ -83,7 +83,14 @@ final class LidWakeService {
         try? await service.unregister()
     }
 
-    func openLoginItemsSettings() {
+    /// 「授权」按钮的入口。从未注册过的守护进程不会出现在「允许在后台」列表里，
+    /// 用户在系统设置里无从批准，所以必须先注册，再打开设置页。
+    func requestApproval() {
+        refresh()
+        if readiness == .notRegistered {
+            registerHelper()
+            refresh()
+        }
         SMAppService.openSystemSettingsLoginItems()
     }
 
