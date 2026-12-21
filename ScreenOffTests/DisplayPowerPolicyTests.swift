@@ -47,7 +47,7 @@ struct DisplayPowerPolicyTests {
         )
         #expect(externalPreventer == .remoteDimmed)
 
-        // 显式开启远程模式或输入锁定时 -> 始终零背光防窥，不睡屏
+        // 显式开启远程模式时保持零背光防窥不睡屏；仅开启输入锁且无人远程时允许正常进入真休眠断电
         let inRemoteMode = DisplayPowerPolicy.targetPhaseOnEntry(
             manual: true,
             remoteModeActive: true,
@@ -61,7 +61,7 @@ struct DisplayPowerPolicyTests {
         )
         #expect(inRemoteMode == .remoteDimmed)
 
-        let inInputLock = DisplayPowerPolicy.targetPhaseOnEntry(
+        let inInputLockIdle = DisplayPowerPolicy.targetPhaseOnEntry(
             manual: false,
             remoteModeActive: false,
             inputLockActive: true,
@@ -72,7 +72,7 @@ struct DisplayPowerPolicyTests {
             anyInputIdleSeconds: 300,
             hasExternalDisplayPreventer: false
         )
-        #expect(inInputLock == .remoteDimmed)
+        #expect(inInputLockIdle == .displayAsleep)
     }
 
     @Test("手动点击关屏区分本机点击与远程点击")
@@ -122,10 +122,19 @@ struct DisplayPowerPolicyTests {
 
     @Test("远程零背光态空闲回落到真休眠的条件判断")
     func remoteDimmedToSleepTransition() {
-        // 远程停止输入且停留满 idleDelay，且无外部断言 -> 回落真休眠
+        // 远程停止输入且停留满 idleDelay，且无外部断言 -> 回落真休眠（输入锁开启时同样允许）
         #expect(DisplayPowerPolicy.shouldTransitionRemoteDimmedToSleep(
             remoteModeActive: false,
             inputLockActive: false,
+            canSleepDisplay: true,
+            idleDelay: 120,
+            anyInputIdleSeconds: 120,
+            secondsInRemoteDimmed: 120,
+            hasExternalDisplayPreventer: false
+        ))
+        #expect(DisplayPowerPolicy.shouldTransitionRemoteDimmedToSleep(
+            remoteModeActive: false,
+            inputLockActive: true,
             canSleepDisplay: true,
             idleDelay: 120,
             anyInputIdleSeconds: 120,

@@ -82,11 +82,12 @@ so its physical-input idle timer is not preempted by a shorter system display id
 Screen-off sessions now run as a two-phase state machine:
 
 1. **True display sleep (`displayAsleep`)**: once both physical input (`IOHIDManager`) and synthetic
-   input (`CGEventSource`) have been idle for `idleDelay` (and no remote mode, input lock, or
+   input (`CGEventSource`) have been idle for `idleDelay` (and neither explicit remote mode nor an
    external `PreventUserIdleDisplaySleep` / `NoDisplaySleepAssertion` is active), Screen Off stores
    the brightness snapshot, lowers backlight to zero, releases `PreventUserIdleDisplaySleep`, and
    triggers system display sleep via unprivileged `/usr/bin/pmset displaysleepnow` (with
-   `IODisplayWrangler` `IORequestIdle` as fallback). Direct `SLSDisplayManagerRequestDisplaysIdle`
+   `IODisplayWrangler` `IORequestIdle` as fallback). Input Lock stays orthogonal and does not block
+   entering display sleep when idle. Direct `SLSDisplayManagerRequestDisplaysIdle`
    calls require Apple's private `com.apple.private.SkyLight.displaycontrol` entitlement and return
    `kCGErrorInvalidConnection` (1002) in third-party Developer ID binaries. On Apple Silicon
    (MacBookPro18,1 / macOS 27.2.1), `pmset displaysleepnow` transitions the built-in panel to

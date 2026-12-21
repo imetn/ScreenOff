@@ -26,6 +26,7 @@ enum DisplayPowerPolicy {
     static let manualRemoteDetectionWindow: TimeInterval = 3.0
 
     /// 进入暗屏会话时决定目标阶段：无人远程时进入真休眠断电，远程活跃或显式远程模式下进入零背光防窥。
+    /// 「关闭输入」仅锁定本机键鼠防误触，与显示器是否进入硬件休眠正交，因此不阻断真休眠。
     static func targetPhaseOnEntry(
         manual: Bool,
         remoteModeActive: Bool,
@@ -37,7 +38,8 @@ enum DisplayPowerPolicy {
         anyInputIdleSeconds: TimeInterval,
         hasExternalDisplayPreventer: Bool
     ) -> ScreenOffDimPhase {
-        guard canSleepDisplay, !remoteModeActive, !inputLockActive else {
+        _ = inputLockActive
+        guard canSleepDisplay, !remoteModeActive else {
             return .remoteDimmed
         }
 
@@ -64,6 +66,7 @@ enum DisplayPowerPolicy {
     }
 
     /// 处于远程零背光态时，判断是否可以自动回落到硬件休眠断电态。
+    /// 「关闭输入」开着时同样允许在远程断开并空闲满 `idleDelay` 后转入硬件休眠，锁定继续生效。
     static func shouldTransitionRemoteDimmedToSleep(
         remoteModeActive: Bool,
         inputLockActive: Bool,
@@ -73,7 +76,8 @@ enum DisplayPowerPolicy {
         secondsInRemoteDimmed: TimeInterval,
         hasExternalDisplayPreventer: Bool
     ) -> Bool {
-        guard !remoteModeActive, !inputLockActive, canSleepDisplay, !hasExternalDisplayPreventer else {
+        _ = inputLockActive
+        guard !remoteModeActive, canSleepDisplay, !hasExternalDisplayPreventer else {
             return false
         }
         return anyInputIdleSeconds >= idleDelay && secondsInRemoteDimmed >= idleDelay

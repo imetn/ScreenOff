@@ -1025,7 +1025,7 @@ final class ScreenOffController {
         case .none:
             return preferences.needsIdleTracking
         case .remoteDimmed:
-            return !input.isReliable || (!remoteMode.isActive && !inputLock.isLocked && displayPower.canSleepDisplay)
+            return !input.isReliable || (!remoteMode.isActive && displayPower.canSleepDisplay)
         case .displayAsleep:
             return !input.isReliable
         }
