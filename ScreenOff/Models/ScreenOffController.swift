@@ -29,6 +29,10 @@ final class ScreenOffController {
     private(set) var externalDisplays: [ExternalDisplayService.Display] = []
     /// 远程模式下关闭输入时的全黑状态：屏幕与键盘背光保持为 0，本机亮度键失效，直到解锁或用户主动调亮。
     @ObservationIgnored private var lockBlackoutTask: Task<Void, Never>?
+    @ObservationIgnored private var wakeReclampTask: Task<Void, Never>?
+    @ObservationIgnored private var wakeReclampGeneration: UInt64 = 0
+    @ObservationIgnored private var displaySleepTask: Task<Void, Never>?
+    @ObservationIgnored private var physicalWakeRestoreTask: Task<Void, Never>?
     @ObservationIgnored private var remoteTask: Task<Void, Never>?
     @ObservationIgnored private var remoteOwnsDimSession = false
     @ObservationIgnored private var shuttingDown = false
@@ -37,6 +41,7 @@ final class ScreenOffController {
 
     @ObservationIgnored private let power = PowerAssertionService()
     @ObservationIgnored private let display = DisplayBrightnessService()
+    @ObservationIgnored private let displayPower = DisplayPowerService()
     @ObservationIgnored private let external = ExternalDisplayService()
     @ObservationIgnored private let keyboard = KeyboardBacklightService()
     @ObservationIgnored private let powerSource = PowerSourceMonitor()
@@ -55,6 +60,16 @@ final class ScreenOffController {
     @ObservationIgnored private let clock = ContinuousClock()
     @ObservationIgnored private var wakeAllowedAfter: ContinuousClock.Instant?
     @ObservationIgnored private let manualWakeGrace: Duration = .milliseconds(300)
+    /// 判定显示器唤醒是否由本机物理键鼠触发的回溯窗口。
+    @ObservationIgnored private let physicalWakeWindow: Duration = .milliseconds(1500)
+    /// 显示器睡眠请求未生效时的退避间隔，避免高频重试。
+    @ObservationIgnored private let displaySleepRetryInterval: Duration = .seconds(30)
+    /// 从远程零背光态进入的起始时刻：确保远程唤醒后至少维持一个完整空闲周期再尝试真休眠。
+    @ObservationIgnored private var remoteDimmedEnteredAt: ContinuousClock.Instant?
+    @ObservationIgnored private var displaySleepRetryAfter: ContinuousClock.Instant?
+    /// 物理输入从显示休眠唤醒后的短期目标亮度：防止 WindowServer 随后把亮度重置回 1 格。
+    @ObservationIgnored private var pendingPhysicalWakeTarget: Float?
+    @ObservationIgnored private var pendingPhysicalWakeDeadline: ContinuousClock.Instant?
 
     /// 远程点击「点亮屏幕」是一次明确的用户意图，但不会被 HID 监控记作本机输入。
     /// 因此单独从这次操作重新计算自动关屏倒计时，避免刚点亮就被旧空闲时间再次关暗。
@@ -69,6 +84,7 @@ final class ScreenOffController {
 
     private(set) var isOnACPower: Bool = true
     private(set) var displayBrightness: Float = 1
+    private(set) var dimPhase: ScreenOffDimPhase = .none
     private(set) var launchAtLogin: Bool = false
     private(set) var lastError: String?
     /// 合盖保持唤醒的失败原因，单列一个属性而不是并进 `lastError`：
@@ -81,8 +97,8 @@ final class ScreenOffController {
 
     var canControlDisplay: Bool { display.isAvailable }
     var canControlKeyboardBacklight: Bool { keyboard.isAvailable }
-    /// 菜单按钮只翻译屏幕真实亮度，不再翻译内部会话状态。
-    var screenState: ScreenState { Self.isDark(displayBrightness) ? .off : .on }
+    /// 菜单按钮翻译屏幕当前亮灭状态（显示休眠断电与零背光均视为关闭）。
+    var screenState: ScreenState { (dimPhase != .none || Self.isDark(displayBrightness)) ? .off : .on }
 
     init(preferences: ScreenOffPreferences) {
         self.preferences = preferences
@@ -125,6 +141,7 @@ final class ScreenOffController {
         remoteModeShortcut.stop()
         tickTask?.cancel()
         tickTask = nil
+        cancelDisplayPowerTasks()
         if isSessionActive { exitDimSession() }
         external.restoreAll()
         power.releaseAll()
@@ -251,6 +268,13 @@ final class ScreenOffController {
                         remoteOwnsDimSession = false
                         lastError = failure
                     }
+                } else if dimPhase == .displayAsleep {
+                    // 远程模式需要帧缓冲在线：若此前处于显示休眠断电态，唤醒并按远程配置决定是否保持零背光。
+                    if configuration.dimDisplay {
+                        adoptRemoteDimmed(triggerWake: true)
+                    } else {
+                        exitDimSession()
+                    }
                 }
             }
             syncAssertions()
@@ -283,6 +307,7 @@ final class ScreenOffController {
         inputLock.unlock(showRestoredHint: false)
         inputLockOverlay.dismissNow()
         tickTask?.cancel()
+        cancelDisplayPowerTasks()
         await remoteTask?.value
         await remoteMode.deactivate()
         if isSessionActive { exitDimSession() }
@@ -504,6 +529,12 @@ final class ScreenOffController {
 
         if Self.isDark(displayBrightness) {
             manualWakeAutoOffAllowedAfter = nil
+            clearPhysicalWakeRestoreGuard()
+            displaySleepTask?.cancel()
+            displaySleepTask = nil
+            dimPhase = .remoteDimmed
+            remoteDimmedEnteredAt = clock.now
+            displaySleepRetryAfter = nil
             if preferences.autoKeyboardBacklightOff,
                preferences.pendingKeyboardBrightness == nil,
                let current = keyboard.brightness()
@@ -516,6 +547,10 @@ final class ScreenOffController {
             wakeAllowedAfter = clock.now.advanced(by: manualWakeGrace)
         } else {
             // 用户已经指定了新的真实亮度，以该值结束旧会话，不再还原更早的快照。
+            cancelDisplayPowerTasks()
+            dimPhase = .none
+            remoteDimmedEnteredAt = nil
+            displaySleepRetryAfter = nil
             lastLitDisplayBrightness = displayBrightness
             preferences.pendingDisplayBrightness = nil
             restoreKeyboardBacklightIfNeeded()
@@ -609,29 +644,66 @@ final class ScreenOffController {
         guard didChange else { return }
 
         manualWakeAutoOffAllowedAfter = nil
+        clearPhysicalWakeRestoreGuard()
         wakeAllowedAfter = manual ? clock.now.advanced(by: manualWakeGrace) : clock.now
         lastError = nil
-        log.info("进入暗屏会话 display=\(dimDisplay) keyboard=\(dimKeyboard) manual=\(manual)")
+
+        let targetPhase = DisplayPowerPolicy.targetPhaseOnEntry(
+            manual: manual,
+            remoteModeActive: remoteMode.isActive,
+            inputLockActive: inputLock.isLocked,
+            canSleepDisplay: displayPower.canSleepDisplay,
+            isInputMonitoringReliable: input.isReliable,
+            idleDelay: TimeInterval(preferences.idleDelay),
+            physicalIdleSeconds: input.idleSeconds,
+            anyInputIdleSeconds: input.anyInputIdleSeconds,
+            hasExternalDisplayPreventer: displayPower.hasExternalDisplaySleepPreventer()
+        )
+        log.info("进入暗屏会话 display=\(dimDisplay) keyboard=\(dimKeyboard) manual=\(manual) phase=\(String(describing: targetPhase), privacy: .public)")
         syncExternalBlackout()
-        refreshSchedule()
+        if targetPhase == .displayAsleep {
+            transitionToDisplayAsleep()
+        } else {
+            dimPhase = .remoteDimmed
+            remoteDimmedEnteredAt = clock.now
+            displaySleepRetryAfter = nil
+            refreshSchedule()
+        }
     }
 
     /// 退出会话并还原全部原值。可重复调用。
     private func exitDimSession(restartAutoOffCountdown: Bool = false) {
         guard isSessionActive || screenState == .off else { return }
 
-        if screenState == .off {
+        let wasAsleep = dimPhase == .displayAsleep || displayPower.isBuiltinDisplayAsleep
+        cancelDisplayPowerTasks()
+        dimPhase = .none
+        remoteDimmedEnteredAt = nil
+        displaySleepRetryAfter = nil
+
+        if wasAsleep {
+            _ = displayPower.wakeDisplay()
+        }
+
+        var restoredTarget: Float?
+        if Self.isDark(displayBrightness) || wasAsleep || preferences.pendingDisplayBrightness != nil {
             let target = wakeBrightness(preferred: preferences.pendingDisplayBrightness)
             guard display.setBrightness(target) else {
                 lastError = String(localized: "无法点亮屏幕")
                 return
             }
             displayBrightness = display.brightness() ?? target
-            guard !Self.isDark(displayBrightness) else {
-                lastError = String(localized: "屏幕亮度仍为 0，未能点亮屏幕")
-                return
+            if !wasAsleep {
+                guard !Self.isDark(displayBrightness) else {
+                    lastError = String(localized: "屏幕亮度仍为 0，未能点亮屏幕")
+                    return
+                }
+            } else if Self.isDark(displayBrightness) {
+                // 睡眠刚唤醒瞬间读数可能短暂滞后，先采用目标值并在唤醒窗口内补写验证。
+                displayBrightness = target
             }
-            lastLitDisplayBrightness = displayBrightness
+            lastLitDisplayBrightness = target
+            restoredTarget = target
         }
 
         preferences.pendingDisplayBrightness = nil
@@ -643,9 +715,159 @@ final class ScreenOffController {
         } else {
             manualWakeAutoOffAllowedAfter = nil
         }
-        log.info("退出暗屏会话 brightness=\(self.displayBrightness)")
+        if wasAsleep, let restoredTarget {
+            armPhysicalWakeRestoreGuard(target: restoredTarget)
+        }
+        log.info("退出暗屏会话 brightness=\(self.displayBrightness) wasAsleep=\(wasAsleep)")
         syncExternalBlackout()
         refreshSchedule()
+    }
+
+    /// 切换到硬件休眠断电态：先释放显示防休眠断言，再异步触发系统显示器睡眠。
+    private func transitionToDisplayAsleep() {
+        wakeReclampTask?.cancel()
+        wakeReclampTask = nil
+        dimPhase = .displayAsleep
+        remoteDimmedEnteredAt = nil
+        displaySleepRetryAfter = nil
+        if let current = display.brightness(), !Self.isDark(current), display.setBrightness(0) {
+            displayBrightness = 0
+        }
+        if preferences.pendingKeyboardBrightness != nil {
+            keyboard.setBrightness(0)
+        }
+        refreshSchedule()
+        triggerDisplaySleep()
+    }
+
+    private func triggerDisplaySleep() {
+        displaySleepTask?.cancel()
+        displaySleepTask = Task { [weak self] in
+            guard let self else { return }
+            let ok = await displayPower.sleepDisplay()
+            guard !Task.isCancelled, !shuttingDown, dimPhase == .displayAsleep else { return }
+            if !ok {
+                log.error("请求显示器睡眠失败，回落至远程零背光态等待退避重试")
+                fallbackToRemoteDimmedAfterSleepFailure()
+                return
+            }
+            // 等待系统完成显示控制器下电；若被临时事件打断未能入睡，平滑切回零背光并退避重试。
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, !shuttingDown, dimPhase == .displayAsleep else { return }
+            if !displayPower.isBuiltinDisplayAsleep {
+                log.notice("显示器未进入休眠状态，切回远程零背光态并在退避后重试")
+                fallbackToRemoteDimmedAfterSleepFailure()
+            }
+        }
+    }
+
+    private func fallbackToRemoteDimmedAfterSleepFailure() {
+        dimPhase = .remoteDimmed
+        remoteDimmedEnteredAt = clock.now
+        displaySleepRetryAfter = clock.now.advanced(by: displaySleepRetryInterval)
+        if display.setBrightness(0) {
+            displayBrightness = 0
+        }
+        if preferences.pendingKeyboardBrightness != nil {
+            keyboard.setBrightness(0)
+        }
+        syncExternalBlackout()
+        refreshSchedule()
+    }
+
+    /// 远程唤醒显示器时立刻接管为零背光防窥态，并在唤醒短窗口内多次复压对抗 WindowServer 抬亮。
+    private func adoptRemoteDimmed(triggerWake: Bool = false) {
+        displaySleepTask?.cancel()
+        displaySleepTask = nil
+        dimPhase = .remoteDimmed
+        remoteDimmedEnteredAt = clock.now
+        displaySleepRetryAfter = nil
+        if triggerWake {
+            _ = displayPower.wakeDisplay()
+        }
+        if display.setBrightness(0) {
+            displayBrightness = 0
+        }
+        if preferences.pendingKeyboardBrightness != nil {
+            keyboard.setBrightness(0)
+        }
+        startWakeReclamp()
+        syncExternalBlackout()
+        refreshSchedule()
+    }
+
+    private func startWakeReclamp() {
+        wakeReclampTask?.cancel()
+        wakeReclampGeneration &+= 1
+        let generation = wakeReclampGeneration
+        // 实测 WindowServer 与 CoreBrightness 在屏幕唤醒后 0~1.5 秒内可能分两次异步抬亮（0.0625 与环境光目标值）。
+        // 前 2.5 秒每 25 ms 高频检查，随后 2 秒每 250 ms 尾检，将任何异步抬亮压死在单帧级窗口内。
+        wakeReclampTask = Task { [weak self] in
+            defer {
+                if let self, self.wakeReclampGeneration == generation {
+                    self.wakeReclampTask = nil
+                }
+            }
+            for step in 0..<108 {
+                let intervalMs = step < 100 ? 25 : 250
+                try? await Task.sleep(for: .milliseconds(intervalMs))
+                guard !Task.isCancelled, let self, !shuttingDown, dimPhase == .remoteDimmed else { return }
+                if let current = display.brightness(), !Self.isDark(current), display.setBrightness(0) {
+                    displayBrightness = 0
+                }
+                if preferences.pendingKeyboardBrightness != nil,
+                   let current = keyboard.brightness(),
+                   current > 0.0001
+                {
+                    keyboard.setBrightness(0)
+                }
+            }
+        }
+    }
+
+    /// 从显示休眠经本机物理输入退出会话时，在 2.5 秒内防止 WindowServer 唤醒后把目标亮度覆盖回 1 格。
+    private func armPhysicalWakeRestoreGuard(target: Float) {
+        pendingPhysicalWakeTarget = target
+        pendingPhysicalWakeDeadline = clock.now.advanced(by: .milliseconds(2500))
+        physicalWakeRestoreTask?.cancel()
+        physicalWakeRestoreTask = Task { [weak self] in
+            for delayMs in [200, 600] {
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self, !shuttingDown, dimPhase == .none else { return }
+                reapplyPhysicalWakeBrightnessIfNeeded()
+            }
+        }
+    }
+
+    private func reapplyPhysicalWakeBrightnessIfNeeded() {
+        guard let target = pendingPhysicalWakeTarget,
+              let deadline = pendingPhysicalWakeDeadline,
+              clock.now <= deadline,
+              dimPhase == .none
+        else {
+            clearPhysicalWakeRestoreGuard()
+            return
+        }
+        guard let current = display.brightness() else { return }
+        if current < min(target * 0.5, 0.15), display.setBrightness(target) {
+            displayBrightness = display.brightness() ?? target
+            lastLitDisplayBrightness = displayBrightness
+        }
+    }
+
+    private func clearPhysicalWakeRestoreGuard() {
+        physicalWakeRestoreTask?.cancel()
+        physicalWakeRestoreTask = nil
+        pendingPhysicalWakeTarget = nil
+        pendingPhysicalWakeDeadline = nil
+    }
+
+    private func cancelDisplayPowerTasks() {
+        wakeReclampTask?.cancel()
+        wakeReclampTask = nil
+        displaySleepTask?.cancel()
+        displaySleepTask = nil
+        clearPhysicalWakeRestoreGuard()
     }
 
     /// 上次异常终止留下的亮度快照，启动时立即还原。
@@ -675,8 +897,11 @@ final class ScreenOffController {
     private func syncAssertions() -> Bool {
         guard !shuttingDown else { return false }
         let policy = ScreenOffPowerPolicy(
-            keepAwake: preferences.keepAwake, automaticScreenOff: preferences.autoScreenOff,
-            canControlDisplay: canControlDisplay, remoteMode: remoteMode.isActive, dimSession: isSessionActive
+            keepAwake: preferences.keepAwake,
+            automaticScreenOff: preferences.autoScreenOff,
+            canControlDisplay: canControlDisplay,
+            remoteMode: remoteMode.isActive,
+            dimPhase: dimPhase
         )
         let idleOK = power.set(.idle, active: policy.preventSystemIdleSleep)
         let displayOK = power.set(.display, active: policy.preventDisplayIdleSleep)
@@ -720,6 +945,18 @@ final class ScreenOffController {
                 self.refreshSchedule()
             }
         }
+        let screensDidSleep = center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.handleScreensDidSleep()
+            }
+        }
+        let screensDidWake = center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.handleScreensDidWake()
+            }
+        }
         let displayChanged = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -730,16 +967,68 @@ final class ScreenOffController {
                 if self.remoteMode.needsRecovery { self.restoreRemoteMode() }
             }
         }
-        sleepObservers = [willSleep, didWake]
+        sleepObservers = [willSleep, didWake, screensDidSleep, screensDidWake]
         screenParametersObserver = displayChanged
+    }
+
+    private func handleScreensDidSleep() {
+        guard !shuttingDown else { return }
+        if dimPhase == .displayAsleep {
+            log.info("已收到显示器休眠通知（displayAsleep 确认）")
+        } else if dimPhase == .remoteDimmed {
+            // 远程零背光态下若系统自行将显示器置入休眠，同步切到 displayAsleep 释放显示断言。
+            log.info("远程零背光态期间显示器进入休眠，同步切换为 displayAsleep")
+            wakeReclampTask?.cancel()
+            wakeReclampTask = nil
+            dimPhase = .displayAsleep
+            remoteDimmedEnteredAt = nil
+            refreshSchedule()
+        }
+    }
+
+    private func handleScreensDidWake() {
+        guard !shuttingDown else { return }
+        if dimPhase == .none {
+            reapplyPhysicalWakeBrightnessIfNeeded()
+            reconcileDisplayReading()
+            refreshSchedule()
+            return
+        }
+
+        let recentPhysical = input.hasRecentPhysicalInput(within: physicalWakeWindow)
+        let action = DisplayPowerPolicy.actionOnScreenWake(
+            dimPhase: dimPhase,
+            isInputMonitoringReliable: input.isReliable,
+            hasRecentPhysicalInput: recentPhysical,
+            inputLockActive: inputLock.isLocked
+        )
+        switch action {
+        case .ignore:
+            break
+        case .adoptRemoteDimmed:
+            log.notice("检测到非本机物理输入唤醒显示器，立刻接管为零背光防窥态")
+            adoptRemoteDimmed()
+        case .exitToLit:
+            log.info("显示器已唤醒（recentPhysical=\(recentPhysical) reliable=\(self.input.isReliable)），退出暗屏会话恢复亮度")
+            exitDimSession()
+        }
     }
 
     // MARK: - 空闲轮询
 
-    /// 事件驱动为主，轮询只负责「空闲到点关屏」与降级路径的兜底：
-    /// 会话中若 HID 可靠，唤醒完全由回调完成，不建轮询。
+    /// 事件驱动为主：
+    /// - 亮屏时：等待空闲到点；
+    /// - 远程零背光态：监测远程空闲结束后自动回落到硬件休眠断电（或降级路径兜底）；
+    /// - 硬件休眠断电态：HID 可靠时完全依靠 `screensDidWakeNotification` 与 HID 回调，零轮询。
     private var needsTickLoop: Bool {
-        isSessionActive ? !input.isReliable : preferences.needsIdleTracking
+        switch dimPhase {
+        case .none:
+            return preferences.needsIdleTracking
+        case .remoteDimmed:
+            return !input.isReliable || (!remoteMode.isActive && !inputLock.isLocked && displayPower.canSleepDisplay)
+        case .displayAsleep:
+            return !input.isReliable
+        }
     }
 
     private func refreshSchedule() {
@@ -763,12 +1052,44 @@ final class ScreenOffController {
     private func tick() -> TimeInterval {
         guard !remoteMode.isBusy else { return 0.5 }
         if isSessionActive {
-            // 正常情况下 HID 可靠时不会建轮询；这里只服务降级路径。
-            guard !input.isReliable else { return 5 }
-            if let wakeAllowedAfter, clock.now >= wakeAllowedAfter, input.idleSeconds < 0.5 {
-                exitDimSession()
+            if !input.isReliable {
+                if let wakeAllowedAfter, clock.now >= wakeAllowedAfter, input.idleSeconds < 0.5 {
+                    exitDimSession()
+                    return 0.5
+                }
+                syncInputMonitoring(requestAccess: false)
             }
-            return 0.5
+
+            if dimPhase == .remoteDimmed {
+                if let retryAfter = displaySleepRetryAfter {
+                    let retryRemaining = seconds(from: clock.now, to: retryAfter)
+                    if retryRemaining > 0 {
+                        return input.isReliable ? min(max(retryRemaining, 1), 5) : 0.5
+                    }
+                    displaySleepRetryAfter = nil
+                }
+
+                let idleDelay = TimeInterval(preferences.idleDelay)
+                let anyIdle = input.anyInputIdleSeconds
+                let inRemoteDimmed = remoteDimmedEnteredAt.map { seconds(from: $0, to: clock.now) } ?? idleDelay
+                if DisplayPowerPolicy.shouldTransitionRemoteDimmedToSleep(
+                    remoteModeActive: remoteMode.isActive,
+                    inputLockActive: inputLock.isLocked,
+                    canSleepDisplay: displayPower.canSleepDisplay,
+                    idleDelay: idleDelay,
+                    anyInputIdleSeconds: anyIdle,
+                    secondsInRemoteDimmed: inRemoteDimmed,
+                    hasExternalDisplayPreventer: displayPower.hasExternalDisplaySleepPreventer()
+                ) {
+                    log.notice("远程操作已空闲满 \(Int(idleDelay)) 秒，自动转入显示器硬件休眠")
+                    transitionToDisplayAsleep()
+                    return 1
+                }
+                let remaining = max(idleDelay - anyIdle, idleDelay - inRemoteDimmed)
+                return input.isReliable ? min(max(remaining, 1), 5) : 0.5
+            }
+
+            return input.isReliable ? 5 : 0.5
         }
 
         guard preferences.needsIdleTracking else { return 2 }
@@ -801,16 +1122,22 @@ final class ScreenOffController {
 
     /// 读取并采用系统当前真实亮度。若亮度已被系统或用户从外部调高，旧暗屏会话随之结束。
     private func reconcileDisplayReading() {
+        guard dimPhase != .displayAsleep, wakeReclampTask == nil else { return }
         guard let current = display.brightness() else { return }
         displayBrightness = current
         guard !Self.isDark(current) else { return }
 
         lastLitDisplayBrightness = current
         if preferences.pendingDisplayBrightness != nil {
+            cancelDisplayPowerTasks()
+            dimPhase = .none
+            remoteDimmedEnteredAt = nil
+            displaySleepRetryAfter = nil
             preferences.pendingDisplayBrightness = nil
             restoreKeyboardBacklightIfNeeded()
             wakeAllowedAfter = nil
             syncExternalBlackout()
+            refreshSchedule()
         }
     }
 

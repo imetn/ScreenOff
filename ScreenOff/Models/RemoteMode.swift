@@ -209,13 +209,37 @@ final class RemoteModeSession {
     }
 }
 
-/// Keep the display powered while Screen Off owns its timer/backlight, independently of system idle sleep.
-struct ScreenOffPowerPolicy: Equatable {
+/// Keep the display powered while Screen Off owns its timer or remote-dimmed session,
+/// and release display-idle prevention whenever the display enters true hardware sleep.
+struct ScreenOffPowerPolicy: Equatable, Sendable {
     var preventSystemIdleSleep: Bool
     var preventDisplayIdleSleep: Bool
 
-    init(keepAwake: Bool, automaticScreenOff: Bool, canControlDisplay: Bool, remoteMode: Bool, dimSession: Bool) {
+    init(
+        keepAwake: Bool,
+        automaticScreenOff: Bool,
+        canControlDisplay: Bool,
+        remoteMode: Bool,
+        dimPhase: ScreenOffDimPhase
+    ) {
         preventSystemIdleSleep = keepAwake || remoteMode
-        preventDisplayIdleSleep = remoteMode || dimSession || (automaticScreenOff && canControlDisplay)
+        switch dimPhase {
+        case .displayAsleep:
+            preventDisplayIdleSleep = false
+        case .remoteDimmed:
+            preventDisplayIdleSleep = true
+        case .none:
+            preventDisplayIdleSleep = remoteMode || (automaticScreenOff && canControlDisplay)
+        }
+    }
+
+    init(keepAwake: Bool, automaticScreenOff: Bool, canControlDisplay: Bool, remoteMode: Bool, dimSession: Bool) {
+        self.init(
+            keepAwake: keepAwake,
+            automaticScreenOff: automaticScreenOff,
+            canControlDisplay: canControlDisplay,
+            remoteMode: remoteMode,
+            dimPhase: dimSession ? .remoteDimmed : .none
+        )
     }
 }

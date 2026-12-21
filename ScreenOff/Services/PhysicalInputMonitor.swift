@@ -30,9 +30,11 @@ final class PhysicalInputMonitor {
     }
 
     private let log = Logger(subsystem: AppLog.subsystem, category: "input")
+    private let clock = ContinuousClock()
 
     private var manager: IOHIDManager?
     private var lastInputAt = Date()
+    private var lastPhysicalInputInstant: ContinuousClock.Instant?
     private var onInput: (() -> Void)?
 
     private(set) var reliability: Reliability = .eventSource
@@ -53,21 +55,36 @@ final class PhysicalInputMonitor {
         IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
     }
 
-    /// 距上一次物理输入的秒数。
+    /// 距上一次物理输入的秒数（降级时返回包含远程注入的系统事件源空闲秒数）。
     var idleSeconds: TimeInterval {
         switch reliability {
         case .hidDevices:
             Date().timeIntervalSince(lastInputAt)
         case .eventSource:
-            CGEventSource.secondsSinceLastEventType(
-                .hidSystemState,
-                eventType: .tapDisabledByUserInput
-            )
+            anyInputIdleSeconds
         }
     }
 
+    /// 距上一次任意输入（含本机物理输入与远程注入事件）的秒数。
+    /// 与 `idleSeconds`（仅物理输入）组合即可在不硬编码远程进程的前提下判断远程是否活跃。
+    var anyInputIdleSeconds: TimeInterval {
+        CGEventSource.secondsSinceLastEventType(
+            .hidSystemState,
+            eventType: .tapDisabledByUserInput
+        )
+    }
+
+    /// 最近 `window` 内是否收到过真实的本机物理键鼠输入。
+    func hasRecentPhysicalInput(within window: Duration) -> Bool {
+        guard isReliable, let lastPhysicalInputInstant else { return false }
+        return lastPhysicalInputInstant.duration(to: clock.now) <= window
+    }
+
     /// 系统唤醒后调用，避免用睡眠前的旧时间戳立即触发关屏。
-    func resetIdle() { lastInputAt = Date() }
+    func resetIdle() {
+        lastInputAt = Date()
+        lastPhysicalInputInstant = nil
+    }
 
     /// 启动或重试订阅；可重复调用。已订阅时只更新回调，未授权时不打开设备、保持降级路径。
     /// `onInput` 在每次物理输入时于主线程回调，用于即时恢复亮度。
@@ -121,6 +138,7 @@ final class PhysicalInputMonitor {
 
     private func handleInput() {
         lastInputAt = Date()
+        lastPhysicalInputInstant = clock.now
         onInput?()
     }
 }

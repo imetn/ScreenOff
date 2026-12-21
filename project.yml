@@ -112,6 +112,7 @@ targets:
     platform: macOS
     sources:
       - path: ScreenOffTests
+      - path: ScreenOff/Models/DisplayPowerPolicy.swift
       - path: ScreenOff/Models/RemoteMode.swift
       - path: ScreenOff/Models/IdleDelay.swift
       - path: ScreenOff/Models/ScreenOffPreferences.swift

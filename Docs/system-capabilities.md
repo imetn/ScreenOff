@@ -5,7 +5,7 @@
 | Capability | Mechanism | Permission and distribution | Failure policy | Status |
 |---|---|---|---|---|
 | Prevent idle sleep | IOKit `PreventUserIdleSystemSleep` assertion | Public API | Release the assertion, back to system default | Verified on hardware |
-| App-controlled display idle timer | IOKit `PreventUserIdleDisplaySleep` + existing physical idle timer | Public API | Release when automatic dimming, remote mode and dim session are all off | Independent acquisition/release verified on hardware |
+| App-controlled display idle timer and dual-state screen off | IOKit `PreventUserIdleDisplaySleep`, `IOHIDManager` vs `CGEventSource` idle differential, and unprivileged `/usr/bin/pmset displaysleepnow` (`IODisplayWrangler` `IORequestIdle` fallback) | Public API + system `/usr/bin/pmset`; Input Monitoring required to separate remote wake from local input | Release display-idle assertion during true display sleep, revert to dimmed-only when display sleep fails or remote activity is present, and exit to lit brightness on wake when Input Monitoring is unavailable | Verified on MacBookPro18,1 / macOS 27.2.1 |
 | Keep awake with lid closed | System-level `SleepDisabled` written by a signed privileged daemon registered through `SMAppService` | Needs one-time approval in Login Items & Extensions; AC power required | Refuse on battery; revert on unplug, on quit, on launch reconciliation, and when the daemon loses its last client | Registration, approval, enabling, and automatic revert both on quit and on `SIGKILL` verified on the test MacBook (2026-09-21); the closed-lid run itself and the revert on unplug remain outstanding |
 | Remote display scaling | CoreGraphics display modes + driver default flag | Public API, built-in display | Reject unidentified defaults, mirroring, unavailable original modes; retain recovery journal | Switch, exit, quit and abnormal-restart restoration verified on the test MacBook |
 | Remote Dock settings | Dynamically resolved CoreDock SPI in HIServices | Private API; direct distribution | Capture first, verify readback, roll back failures | Visibility, size and restoration verified on hardware |
@@ -76,13 +76,36 @@ its failure policy. Apple's supported closed-display configuration remains the a
 privileged component at all.
 
 When automatic dimming is enabled and brightness control is available, Screen Off holds a separate
-`PreventUserIdleDisplaySleep` assertion so its physical-input idle timer controls when the backlight
-is dimmed. For example, a 20-minute app timer is no longer preempted by a 2-minute system display
-idle timer. A manual dim session and remote mode also hold this assertion: brightness zero keeps
-the display/rendering path available for remote use rather than putting the display to sleep.
-When all three owners stop, the assertion is released and macOS resumes its own policy. No global
-power settings are edited. These assertions do not bypass locking, a screensaver, forced system
-sleep, or remote software's own virtual-display behavior.
+`PreventUserIdleDisplaySleep` assertion while the screen is lit or actively dimmed for remote use,
+so its physical-input idle timer is not preempted by a shorter system display idle timer.
+
+Screen-off sessions now run as a two-phase state machine:
+
+1. **True display sleep (`displayAsleep`)**: once both physical input (`IOHIDManager`) and synthetic
+   input (`CGEventSource`) have been idle for `idleDelay` (and no remote mode, input lock, or
+   external `PreventUserIdleDisplaySleep` / `NoDisplaySleepAssertion` is active), Screen Off stores
+   the brightness snapshot, lowers backlight to zero, releases `PreventUserIdleDisplaySleep`, and
+   triggers system display sleep via unprivileged `/usr/bin/pmset displaysleepnow` (with
+   `IODisplayWrangler` `IORequestIdle` as fallback). Direct `SLSDisplayManagerRequestDisplaysIdle`
+   calls require Apple's private `com.apple.private.SkyLight.displaycontrol` entitlement and return
+   `kCGErrorInvalidConnection` (1002) in third-party Developer ID binaries. On Apple Silicon
+   (MacBookPro18,1 / macOS 27.2.1), `pmset displaysleepnow` transitions the built-in panel to
+   `CGDisplayIsAsleep == 1`, `CGDisplayIsActive == 0`, unloads `AppleCLCD2` timing/color elements,
+   and zeroes `DisplayClock` while keeping the host online (the `AppleCLCD2` driver's own
+   `IOPowerManagement.CurrentPowerState` remains `1` because DCP stays ready for wake).
+2. **Remote dimmed (`remoteDimmed`)**: when `NSWorkspace.screensDidWakeNotification` fires during a
+   sleep session without recent physical input (for example, a remote desktop sending
+   `Wake Up Display`), Screen Off immediately transitions to `remoteDimmed`, clamps brightness back
+   to `0` (with a 2-second burst re-clamp to counter WindowServer's initial 1-step wake brightness
+   of `~0.0625`), and holds `PreventUserIdleDisplaySleep` while remote input remains active. Once
+   remote activity ceases for `idleDelay`, it automatically transitions back to `displayAsleep`.
+   If Input Monitoring is not granted, Screen Off cannot separate remote wake from local wake, so
+   `screensDidWakeNotification` safely exits the session and restores brightness instead of clamping
+   to zero.
+
+No global power settings are edited by the display sleep feature. These assertions do not bypass
+screen locking, a screensaver, forced system sleep, or remote software's own virtual-display
+behavior.
 
 ### Remote mode transaction
 
